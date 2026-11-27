@@ -1,5 +1,7 @@
+use std::error::Error;
+
 use geojson::{Feature, Geometry, JsonObject, JsonValue};
-use supercluster::{CoordinateSystem, Options, Supercluster};
+use supercluster::{Options, Supercluster};
 
 /// Create a point feature with a name.
 fn create_point(lng: f64, lat: f64, name: &str) -> Feature {
@@ -14,34 +16,22 @@ fn create_point(lng: f64, lat: f64, name: &str) -> Feature {
     }
 }
 
-fn main() -> Result<(), supercluster::Error> {
+fn main() -> Result<(), Box<dyn Error>> {
     // Create a few points as GeoJSON features
     let features = vec![
         create_point(102.0, 0.5, "Point 1"),
         create_point(103.0, 1.0, "Point 2"),
         create_point(104.0, 0.0, "Point 3"),
+        create_point(-77.0, 38.9, "Point 4"),
     ];
 
-    // Set the configuration settings
-    let options = Options::builder()
-        .radius(40.0)
-        .extent(512)
-        .min_points(2)
-        .max_zoom(16)
-        .coordinate_system(CoordinateSystem::LngLat)
-        .build()?;
-
     // Load the features into a new supercluster
-    let supercluster = Supercluster::load_features(options, features)?;
+    let supercluster = Supercluster::load_features(Options::default(), features)?;
 
-    // Get a tile
-    let tile = supercluster.tile(0, 0, 0).to_feature_collection();
+    // Get a tile, and write it as GeoJSON without copying the features
+    let tile = supercluster.tile(0, 0, 0);
 
-    println!("Tile: {tile:?}");
-
-    for feature in tile.features {
-        assert!(feature.properties.is_some());
-    }
+    println!("{}", serde_json::to_string(&tile.as_feature_collection())?);
 
     Ok(())
 }

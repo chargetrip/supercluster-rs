@@ -33,6 +33,11 @@ fn main() -> Result<(), supercluster::Error> {
                 lng: 4.4777,
                 lat: 51.9244,
             },
+            Station {
+                name: "Times Square",
+                lng: -73.9855,
+                lat: 40.758,
+            },
         ],
         |station| Some([station.lng, station.lat]),
     )?;

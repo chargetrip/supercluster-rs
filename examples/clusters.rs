@@ -1,29 +1,15 @@
-use geojson::{Feature, Geometry};
-use supercluster::{CoordinateSystem, Item, Options, Supercluster};
+use supercluster::{Item, Options, Supercluster};
 
 fn main() -> Result<(), supercluster::Error> {
-    // Create a few points as GeoJSON features
-    let features: Vec<Feature> = [[102.0, 0.5], [103.0, 1.0], [104.0, 0.0]]
-        .into_iter()
-        .map(|point| Feature::from(Geometry::new_point(point)))
-        .collect();
-
-    // Set the configuration settings
-    let options = Options::builder()
-        .radius(40.0)
-        .extent(512)
-        .min_points(2)
-        .max_zoom(16)
-        .coordinate_system(CoordinateSystem::LngLat)
-        .build()?;
-
-    // Load the features into a new supercluster
-    let supercluster = Supercluster::load_features(options, features)?;
+    // Load a few points, which are their own coordinates
+    let supercluster = Supercluster::load(
+        Options::default(),
+        vec![[102.0, 0.5], [103.0, 1.0], [104.0, 0.0]],
+        |point| Some(*point),
+    )?;
 
     // Get clusters for a given bounding box and zoom level
-    let clusters = supercluster.clusters([101.0, 0.0, 105.0, 2.0], 2);
-
-    for item in &clusters {
+    for item in supercluster.clusters([101.0, 0.0, 105.0, 2.0], 2) {
         match item {
             Item::Cluster(cluster) => {
                 let [lng, lat] = cluster.center();
@@ -34,14 +20,9 @@ fn main() -> Result<(), supercluster::Error> {
                     cluster.total_count(),
                 )
             }
-            Item::Point { index, .. } => println!("Point {index}"),
+            Item::Point { index, point, .. } => println!("Point {index} at {point:?}"),
         }
     }
-
-    // Convert them into GeoJSON features
-    let features: Vec<_> = clusters.iter().map(Item::to_feature).collect();
-
-    println!("Clusters: {features:?}");
 
     Ok(())
 }

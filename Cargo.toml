@@ -67,24 +67,17 @@ name = "supercluster"
 path = "src/lib.rs"
 
 [[example]]
-name = "basic"
-path = "examples/basic.rs"
+name = "geojson"
+path = "examples/geojson.rs"
 required-features = ["geojson"]
 
 [[example]]
 name = "clusters"
 path = "examples/clusters.rs"
-required-features = ["geojson"]
-
-[[example]]
-name = "tile"
-path = "examples/tile.rs"
-required-features = ["geojson"]
 
 [[example]]
 name = "cartesian_coordinates"
 path = "examples/cartesian_coordinates.rs"
-required-features = ["geojson"]
 
 [[example]]
 name = "custom_point"
@@ -101,9 +94,14 @@ path = "examples/shared_state.rs"
 [[example]]
 name = "tracing"
 path = "examples/tracing.rs"
-required-features = ["geojson", "tracing"]
+required-features = ["tracing"]
 
 [[example]]
-name = "serde"
-path = "examples/serde.rs"
-required-features = ["geojson", "serde"]
+name = "options_from_json"
+path = "examples/options_from_json.rs"
+required-features = ["serde"]
+
+[[example]]
+name = "serialized"
+path = "examples/serialized.rs"
+required-features = ["serde"]

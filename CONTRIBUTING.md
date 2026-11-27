@@ -218,7 +218,7 @@ To run an example, use the following command:
 cargo run --example example_name
 ```
 
-Replace `example_name` with the name of the example file (without the `.rs` extension).
+Replace `example_name` with the name of the example file (without the `.rs` extension). If the example needs a feature, add `--features`, such as `cargo run --example serialized --features serde`.
 
 ## Getting Help
 
