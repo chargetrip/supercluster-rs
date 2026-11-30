@@ -48,7 +48,7 @@ This crate started as a Rust rewrite of Mapbox's [supercluster](https://github.c
 
 ## Install
 
-It needs Rust 1.96 or later.
+It needs Rust 1.88 or later.
 
 ```sh
 cargo add supercluster@4.0.0-alpha.7
@@ -414,7 +414,7 @@ supercluster = { version = "3", features = ["log", "cluster_metadata"] }
 supercluster = { version = "4.0.0-alpha.7", features = ["geojson", "tracing"] }
 ```
 
-The `geojson` feature takes `geojson` 1.0 instead of 0.24. If your code uses `geojson` too, upgrade it to 1.0, or its types will not match the ones of the supercluster, and port your code to the 1.0 API, such as `GeometryValue::Point { coordinates }`. Version 4 needs Rust 1.96 or later.
+The `geojson` feature takes `geojson` 1.0 instead of 0.24. If your code uses `geojson` too, upgrade it to 1.0, or its types will not match the ones of the supercluster, and port your code to the 1.0 API, such as `GeometryValue::Point { coordinates }`. Version 4 needs Rust 1.88 or later.
 
 ### Options
 
