@@ -139,7 +139,8 @@ are the reference.
   backticks. Use no `# Arguments` or `# Returns` sections.
 - Give a public function that returns a `Result` an `# Errors` section that names each error, and
   one that can panic a `# Panics` section. Give the main entry points an `# Examples` section, which
-  runs as a doc test, uses `?` and ends with `# Ok::<(), supercluster::Error>(())`.
+  runs as a doc test, uses `?` and ends with `# Ok::<(), supercluster::Error>(())`, or with
+  `Box<dyn std::error::Error>` when it mixes error types.
 - Follow the Rust API guidelines for names: no `get_` prefix on a public query or getter.
 - Give a wrapper type like `ClusterId` a private field, a constructor `new` and an accessor `get`.
   A `From` impl may supplement them but not replace them. Implement `From` and never `Into`, which

@@ -193,6 +193,7 @@ impl<'a, P: Borrow<Feature>> Tile<'a, P> {
 /// A view of a tile as a GeoJSON feature collection, which `Tile::as_feature_collection` returns.
 /// It serializes to the same GeoJSON as the feature collection that `to_feature_collection`
 /// returns, without copying the features, and writes the positions in the tile as whole numbers.
+#[derive(PartialEq)]
 pub struct FeatureCollectionView<'t, 'a, P> {
     /// The items of the tile to serialize.
     items: &'t [TileItem<'a, P>],
@@ -652,6 +653,20 @@ mod tests {
             read_back(tile.as_feature_collection()),
             tile.to_feature_collection()
         );
+    }
+
+    #[test]
+    fn test_eq_of_a_feature_collection_view() {
+        let supercluster = load_features();
+        let (tile, same, other) = (
+            supercluster.tile(0, 0, 0),
+            supercluster.tile(0, 0, 0),
+            supercluster.with_cluster_max_zoom(0).tile(1, 1, 0),
+        );
+
+        // A view compares the items of its tile
+        assert_eq!(tile.as_feature_collection(), same.as_feature_collection());
+        assert_ne!(tile.as_feature_collection(), other.as_feature_collection());
     }
 
     #[test]

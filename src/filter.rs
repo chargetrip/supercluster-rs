@@ -488,9 +488,10 @@ impl<P, F: Fn(&P) -> bool> Filter<'_, P, F> {
     /// // The cluster holds the two available points and moves to their center
     /// assert_eq!(items[0].count(), 2);
     ///
-    /// let [lng, lat] = items[0].center().unwrap();
-    ///
-    /// assert!((lng - 10.001).abs() < 1e-9 && (lat - 50.0).abs() < 1e-9);
+    /// assert!(matches!(
+    ///     items[0].center(),
+    ///     Some([lng, lat]) if (lng - 10.001).abs() < 1e-9 && (lat - 50.0).abs() < 1e-9
+    /// ));
     /// # Ok::<(), supercluster::Error>(())
     /// ```
     #[must_use]
