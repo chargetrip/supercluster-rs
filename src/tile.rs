@@ -223,13 +223,14 @@ impl<'a, P> TileItem<'a, P> {
     }
 
     /// Check whether two items keep the same points of the same supercluster without reading
-    /// them, which holds when every point passes or they share a cached filter.
+    /// them, which holds when every point passes or they share a cached filter or its negation.
     fn keeps_the_same_points(&self, other: &Self) -> bool {
         ptr::eq(self.supercluster, other.supercluster)
             && self.handle == other.handle
             && match (&self.matches, &other.matches) {
                 (Matches::All, Matches::All) => true,
-                (Matches::Shared(cached), Matches::Shared(other)) => ptr::eq(*cached, *other),
+                (Matches::Shared(cached), Matches::Shared(other))
+                | (Matches::Inverted(cached), Matches::Inverted(other)) => ptr::eq(*cached, *other),
                 _ => false,
             }
     }
@@ -674,6 +675,7 @@ mod tests {
     use std::cell::Cell;
 
     use crate::{
+        not,
         test_points::{self, TestPoint},
         CoordinateSystem, DataRange, Options,
     };
@@ -1188,9 +1190,10 @@ mod tests {
     }
 
     /// Call `check` with the items of the tile at zoom level 0 for every kind of filter that keeps
-    /// the points `keep` keeps: a `Filter`, a `CachedFilter`, cached filters combined per query and
-    /// a cached combined filter, which must all give the same items. The items borrow the cached
-    /// filters, so they cannot outlive this function.
+    /// the points `keep` keeps: a `Filter`, a `CachedFilter`, cached filters combined per query, a
+    /// cached combined filter and the negation of a cached filter of the points `keep` drops, which
+    /// must all give the same items. The items borrow the cached filters, so they cannot outlive
+    /// this function.
     fn check_world_tile_every_way<P>(
         supercluster: &Supercluster<P>,
         keep: fn(&P) -> bool,
@@ -1199,6 +1202,7 @@ mod tests {
         let cached_filter = supercluster.filter(keep).cache();
         let all = supercluster.filter(|_| true).cache();
         let cached_combined = cached_filter.and(&all).cache();
+        let dropped = supercluster.filter(move |point| !keep(point)).cache();
 
         check(&[
             supercluster
@@ -1218,6 +1222,11 @@ mod tests {
                 .items,
             supercluster
                 .with_filter(&cached_combined)
+                .unwrap()
+                .tile(0, 0, 0)
+                .items,
+            supercluster
+                .with_filter(not(&dropped))
                 .unwrap()
                 .tile(0, 0, 0)
                 .items,

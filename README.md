@@ -223,7 +223,7 @@ fn main() -> Result<(), supercluster::Error> {
 
 ### Filter with cached filters
 
-Make one `CachedFilter` per condition with `filter(...).cache()`. On each request, combine them with their `and` and `or` methods and the `not` function, and pass the result to `with_filter`. Cache a combination that many requests share, such as `not(&available).cache()`, to make it as fast as a `CachedFilter`.
+Make one `CachedFilter` per condition with `filter(...).cache()`. On each request, combine them with their `and` and `or` methods and the `not` function, and pass the result to `with_filter`. The negation of a single cached filter, such as `not(&available)`, is nearly as fast as caching it, without a cached copy of its own. Cache a larger combination that many requests share, such as `fast.and(not(&available)).cache()`, to make it as fast as a `CachedFilter`.
 
 ```rust
 use supercluster::{not, Item, Options, Supercluster};
@@ -250,9 +250,6 @@ fn main() -> Result<(), supercluster::Error> {
     let fast = supercluster.filter(|station| station.power_kw >= 50).cache();
     let available = supercluster.filter(|station| station.available).cache();
 
-    // A negation that many requests use, cached once like a condition
-    let not_available = not(&available).cache();
-
     // Per request: combine what the request asks for, which the query evaluates on its tile only
     let items = supercluster.with_filter(fast.and(&available))?.tile(0, 0, 0).items;
 
@@ -261,7 +258,7 @@ fn main() -> Result<(), supercluster::Error> {
     assert_eq!(items[0].count(), 1);
 
     // One station is fast and not available
-    let items = supercluster.with_filter(fast.and(&not_available))?.tile(0, 0, 0).items;
+    let items = supercluster.with_filter(fast.and(not(&available)))?.tile(0, 0, 0).items;
 
     assert!(matches!(items[0].item(), Item::Point { index: 1, .. }));
 

@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use criterion::{criterion_group, criterion_main, Criterion};
 use geojson::{Feature, Geometry};
-use supercluster::{Item, Supercluster};
+use supercluster::{not, Item, Supercluster};
 
 mod common;
 
@@ -292,6 +292,25 @@ fn bench_one_million_points(c: &mut Criterion) {
                 read_items(
                     &supercluster
                         .with_filter(&combined)
+                        .unwrap()
+                        .tile(black_box(0), black_box(0), black_box(0))
+                        .items,
+                    true,
+                )
+            })
+        },
+    );
+
+    // The negation of a cached filter, which the query reads from the counts of the cached filter
+    let negated = not(&cached);
+
+    group.bench_function(
+        "get tile filtered by the negation of a cached filter with expansion zooms",
+        |b| {
+            b.iter(|| {
+                read_items(
+                    &supercluster
+                        .with_filter(&negated)
                         .unwrap()
                         .tile(black_box(0), black_box(0), black_box(0))
                         .items,

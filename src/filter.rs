@@ -103,20 +103,45 @@ impl CachedFilter {
         ptr::eq(self.positions.as_ptr(), positions)
     }
 
-    /// Find the first point at the positions of `range` that passes, with a binary search over the
-    /// counts, so a long run of points that fail costs about as little as a short one.
-    fn first(&self, range: Range<usize>) -> Option<usize> {
-        let before = self.rank(range.start);
+    /// Find the first point at the positions of `range` that passes, or that fails when `pass` is
+    /// `false`, with a binary search over the counts, so a long run of other points costs about as
+    /// little as a short one.
+    fn first(&self, range: Range<usize>, pass: bool) -> Option<usize> {
+        // The points before `position` that pass, or that fail, from the number that pass
+        let counted = |position: usize, passing: u32| {
+            if pass {
+                passing
+            } else {
+                position as u32 - passing
+            }
+        };
+        let before = counted(range.start, self.rank(range.start));
 
-        if self.rank(range.end) == before {
+        if counted(range.end, self.rank(range.end)) == before {
             return None;
         }
 
-        // The first word with more points that pass up to its end than before the range holds it
+        // The first word with more points counted up to its end than before the range holds it.
+        // The bits past the last point count as failing, but the point of the range comes first
         let start = range.start / 64;
         let end = range.end.div_ceil(64).min(self.words.len());
-        let word = start + self.ranks[start + 1..=end].partition_point(|&rank| rank <= before);
-        let mut bits = self.words[word];
+        let (mut word, mut last) = (start, end - 1);
+
+        while word < last {
+            let middle = (word + last) / 2;
+
+            if counted((middle + 1) * 64, self.ranks[middle + 1]) > before {
+                last = middle;
+            } else {
+                word = middle + 1;
+            }
+        }
+
+        let mut bits = if pass {
+            self.words[word]
+        } else {
+            !self.words[word]
+        };
 
         if word == start {
             bits &= !0u64 << (range.start % 64);
@@ -187,12 +212,29 @@ impl CachedFilter {
         self.ranks[self.words.len()]
     }
 
-    /// Count the points at the positions of `range` that pass, and find which ones, or get `None`
-    /// if no point passes.
-    fn matches(&self, range: Range<usize>) -> Option<(u32, Matches<'_>)> {
-        let count = self.count_in(range.clone());
+    /// Count the points at the positions of `range` that pass, or that fail when `pass` is `false`,
+    /// and find which ones, or get `None` if there are none.
+    fn matches(&self, range: Range<usize>, pass: bool) -> Option<(u32, Matches<'_>)> {
+        let passing = self.count_in(range.clone());
 
-        Matches::found(count, range.len(), || Matches::Shared(self))
+        if pass {
+            Matches::found(passing, range.len(), || Matches::Shared(self))
+        } else {
+            let failing = range.len() as u32 - passing;
+
+            Matches::found(failing, range.len(), || Matches::Inverted(self))
+        }
+    }
+
+    /// Check whether a point at the positions of `range` passes, or fails when `pass` is `false`.
+    fn any(&self, range: Range<usize>, pass: bool) -> bool {
+        let passing = self.count_in(range.clone()) as usize;
+
+        if pass {
+            passing > 0
+        } else {
+            passing < range.len()
+        }
     }
 
     /// Count the points at the positions of `range` that pass.
@@ -385,8 +427,9 @@ impl<'s> CombinedFilter<'s> {
 
 /// Keep the points that do not pass `filter`: a cached filter, behind a reference, an `Arc` or a
 /// `Box`, or a combined filter, by value or by reference. Like `and` and `or`, it runs nothing, and
-/// a query evaluates it on the points of its tile only. To reuse a negated filter on zoomed-out
-/// tiles, cache it with `not(&cached).cache()`, which a query reads in constant time.
+/// a query evaluates it on the points of its tile only. The negation of a single cached filter
+/// reads the counts of that cached filter, so it is nearly as fast as caching the negation,
+/// without a cached copy of its own.
 ///
 /// # Examples
 ///
@@ -637,11 +680,11 @@ impl<'s, P, F: Fn(&P) -> bool> private::Sealed<'s, P> for &Filter<'_, P, F> {
 
 impl<'s, P, T: Borrow<CachedFilter> + ?Sized> private::Sealed<'s, P> for &'s T {
     fn matches(&self, _: &[P], range: Range<usize>, _: &mut Scratch) -> Option<(u32, Matches<'s>)> {
-        T::borrow(*self).matches(range)
+        T::borrow(*self).matches(range, true)
     }
 
     fn any(&self, _: &[P], range: Range<usize>, _: &mut Scratch) -> bool {
-        T::borrow(self).count_in(range) > 0
+        T::borrow(self).any(range, true)
     }
 
     fn belongs_to(&self, positions: &Positions) -> bool {
@@ -656,9 +699,11 @@ impl<'s, P> private::Sealed<'s, P> for CombinedFilter<'s> {
         range: Range<usize>,
         scratch: &mut Scratch,
     ) -> Option<(u32, Matches<'s>)> {
-        // A combined filter of a single cached filter reads the counts of the cached filter
-        if let [Step::Take(cached)] = self.steps[..] {
-            return cached.matches(range);
+        // A single cached filter, or its negation, reads the counts of the cached filter
+        match self.steps[..] {
+            [Step::Take(cached)] => return cached.matches(range, true),
+            [Step::Take(cached), Step::Not] => return cached.matches(range, false),
+            _ => {}
         }
 
         let length = range.len();
@@ -673,8 +718,10 @@ impl<'s, P> private::Sealed<'s, P> for CombinedFilter<'s> {
     }
 
     fn any(&self, _: &[P], range: Range<usize>, scratch: &mut Scratch) -> bool {
-        if let [Step::Take(cached)] = self.steps[..] {
-            return cached.count_in(range) > 0;
+        match self.steps[..] {
+            [Step::Take(cached)] => return cached.any(range, true),
+            [Step::Take(cached), Step::Not] => return cached.any(range, false),
+            _ => {}
         }
 
         evaluate_range(&self.steps, range, scratch).0 > 0
@@ -914,6 +961,9 @@ pub enum Matches<'a> {
 
     /// The points of a cached filter pass.
     Shared(&'a CachedFilter),
+
+    /// The points that fail a cached filter pass.
+    Inverted(&'a CachedFilter),
 }
 
 impl<'a> Matches<'a> {
@@ -938,7 +988,8 @@ impl<'a> Matches<'a> {
             Matches::Local { words, first } => range_words(words, *first, range, false)
                 .find(|&(_, bits)| bits != 0)
                 .map(|(low, bits)| low + bits.trailing_zeros() as usize),
-            Matches::Shared(cached) => cached.first(range),
+            Matches::Shared(cached) => cached.first(range, true),
+            Matches::Inverted(cached) => cached.first(range, false),
         }
     }
 
@@ -950,6 +1001,7 @@ impl<'a> Matches<'a> {
             Matches::All => (&[][..], range.start, true),
             Matches::Local { words, first } => (&words[..], *first, false),
             Matches::Shared(cached) => (&cached.words[..], 0, false),
+            Matches::Inverted(cached) => (&cached.words[..], 0, true),
         };
 
         range_words(words, first, range, invert).flat_map(|(low, mut bits)| {
@@ -974,6 +1026,15 @@ impl<'a> Matches<'a> {
                 |index| cached.words[index],
                 |leaf| positions.quantized(leaf),
             ),
+            // The points that fail are all the points but the ones that pass
+            Matches::Inverted(cached) => sub(
+                positions.sum_all(range.clone()),
+                cached.sums.sum(
+                    range,
+                    |index| cached.words[index],
+                    |leaf| positions.quantized(leaf),
+                ),
+            ),
             Matches::Local { words, first } => sum_passing(words, *first, range, count, positions),
         }
     }
@@ -985,7 +1046,8 @@ impl<'a> Matches<'a> {
             Matches::Local { words, first } => {
                 range_words(words, *first, range, false).any(|(_, bits)| bits != 0)
             }
-            Matches::Shared(cached) => cached.count_in(range) > 0,
+            Matches::Shared(cached) => cached.any(range, true),
+            Matches::Inverted(cached) => cached.any(range, false),
         }
     }
 }
@@ -1484,6 +1546,35 @@ mod tests {
             .tile(0, 0, 0)
             .items
             .is_empty());
+    }
+
+    #[test]
+    fn test_first_finds_the_first_point_that_passes_or_fails() {
+        // Runs of points that pass and fail longer than a word, so a search skips whole words, and
+        // a last word that the points do not fill
+        let passes = |point: usize| (70..130).contains(&point) || (point >= 140 && point % 3 == 0);
+        let points: usize = 200;
+        let words = (0..points.div_ceil(64))
+            .map(|word| {
+                (0..64)
+                    .filter(|bit| word * 64 + bit < points && passes(word * 64 + bit))
+                    .fold(0, |bits, bit| bits | 1 << bit)
+            })
+            .collect();
+        let cached_filter = CachedFilter::new(words, points, None);
+
+        // The search over the counts finds what a scan of every point finds, in every range
+        for start in 0..=points {
+            for end in start..=points {
+                for pass in [true, false] {
+                    assert_eq!(
+                        cached_filter.first(start..end, pass),
+                        (start..end).find(|&point| passes(point) == pass),
+                        "range {start}..{end}, pass {pass}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
