@@ -98,7 +98,8 @@ fn refresh_availability(state: &State) {
     // is how the change starts the refresh, for example through a channel or a lock
     let available = index
         .supercluster
-        .cache_filter(|station| station.available.load(Ordering::Relaxed));
+        .filter(|station| station.available.load(Ordering::Relaxed))
+        .cache();
     let refreshed = Index {
         supercluster: Arc::clone(&index.supercluster),
         fast: Arc::clone(&index.fast),
@@ -126,8 +127,14 @@ fn main() -> Result<(), supercluster::Error> {
         |station| Some([station.lng, station.lat]),
     )?);
     let index = Index {
-        fast: Arc::new(supercluster.cache_filter(|station| station.power_kw >= 50)),
-        available: supercluster.cache_filter(|station| station.available.load(Ordering::Relaxed)),
+        fast: Arc::new(
+            supercluster
+                .filter(|station| station.power_kw >= 50)
+                .cache(),
+        ),
+        available: supercluster
+            .filter(|station| station.available.load(Ordering::Relaxed))
+            .cache(),
         supercluster,
     };
     let state = State {

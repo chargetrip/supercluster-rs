@@ -48,7 +48,7 @@ a test file with `#![cfg(feature = "...")]`. An example or benchmark that needs 
   `Filter`, `CachedFilter` and `CombinedFilter`, or `View` and `FilteredView`. Leave the crate
   name out of type names, as in `Options`, `OptionsBuilder` and `Error`. Only `Supercluster` has
   it. In examples, write `supercluster::Error` instead of importing `Error`.
-- Prefer a closure over a trait for what a user supplies, as `load`, `filter` and `cache_filter` do.
+- Prefer a closure over a trait for what a user supplies, as `load` and `filter` do.
 - Make a per-request setting a method that returns a view, like `with_cluster_max_zoom` and
   `with_filter`. The view then has the same queries, so no query needs a `_with` or `_filtered`
   variant.

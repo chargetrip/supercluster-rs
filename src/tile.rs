@@ -19,10 +19,10 @@ use std::{
 };
 
 use crate::{
-    filter::{filter_bits, Matches, Scratch},
+    filter::{Matches, Scratch},
     sums::Positions,
     supercluster::{tiles_per_axis, Bounds, TileItems},
-    AsFilter, CachedFilter, ClusterId, Error, Filter, Item, Supercluster, View,
+    AsFilter, ClusterId, Error, Filter, Item, Supercluster, View,
 };
 
 /// The items of a tile, which `tile` returns, on a supercluster or one of its views.
@@ -286,13 +286,12 @@ impl<P: PartialEq> PartialEq for TileItem<'_, P> {
 
 impl<P> Supercluster<P> {
     /// Make a filter that runs `filter` on the points of each query of the view that gets it, for
-    /// `with_filter`. It runs nothing now and caches
-    /// nothing, so every query reads the current data. It suits a condition that changes with every
-    /// request, such as a text search.
+    /// `with_filter`. It runs nothing now and caches nothing, so every query reads the current
+    /// data. It suits a condition that changes with every request, such as a text search.
     ///
     /// A query runs `filter` once for every point of every item of its tile, so a zoomed-out tile,
     /// which covers the most points, costs the most. To run a filter once for many queries, use
-    /// `cache_filter`.
+    /// `Filter::cache`.
     ///
     /// # Examples
     ///
@@ -318,60 +317,11 @@ impl<P> Supercluster<P> {
     /// assert_eq!(items[0].center(), None);
     /// # Ok::<(), supercluster::Error>(())
     /// ```
-    pub fn filter<F>(&self, filter: F) -> Filter<P, F>
+    pub fn filter<F>(&self, filter: F) -> Filter<'_, P, F>
     where
         F: Fn(&P) -> bool,
     {
-        Filter::new(filter)
-    }
-
-    /// Run `filter` once on every point that was clustered, and cache which ones pass, for the
-    /// queries of `with_filter` to reuse. The points do not change after `load`, so run it again
-    /// only when the filter reads data that changes, outside the points or shared through them.
-    ///
-    /// It runs `filter` on every clustered point, one at a time, so `filter` can update state, such
-    /// as statistics. The points come in the supercluster's own order, not the order they were
-    /// loaded in, so decide on each point by itself.
-    ///
-    /// The scan does not branch on what `filter` returns, so it runs as fast as `filter` allows.
-    /// It then sums the positions of the points that pass, so a tile finds the center of the
-    /// points left in a cluster without reading them.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use supercluster::{Supercluster, Options};
-    ///
-    /// // A point is a longitude, a latitude and whether it is available
-    /// let points = vec![(10.0, 50.0, true), (10.001, 50.0, false), (10.002, 50.0, true)];
-    /// let supercluster = Supercluster::load(Options::default(), points, |point| {
-    ///     Some([point.0, point.1])
-    /// })?;
-    ///
-    /// // Run the filter once, then reuse it for every tile until the availability changes
-    /// let available = supercluster.cache_filter(|point| point.2);
-    /// let items = supercluster.with_filter(&available)?.tile(0, 0, 0).items;
-    ///
-    /// // The cluster holds the two available points and moves to their center
-    /// assert_eq!(items[0].count(), 2);
-    ///
-    /// let [lng, lat] = items[0].center().unwrap();
-    ///
-    /// assert!((lng - 10.001).abs() < 1e-9 && (lat - 50.0).abs() < 1e-9);
-    /// # Ok::<(), supercluster::Error>(())
-    /// ```
-    #[must_use]
-    pub fn cache_filter<F>(&self, filter: F) -> CachedFilter
-    where
-        F: FnMut(&P) -> bool,
-    {
-        let points = &self.points()[..self.clustered_points()];
-
-        CachedFilter::new(
-            filter_bits(points, filter).collect(),
-            points.len(),
-            Some(self.positions()),
-        )
+        Filter::new(self, filter)
     }
 
     /// Get a view whose queries keep only the points that pass `filter`. A cluster without any
@@ -382,7 +332,7 @@ impl<P> Supercluster<P> {
     ///
     /// - A `Filter` that `filter` made, by value or by reference. A query runs its closure once
     ///   for every point of every item it reads, so its cost grows with the points of the tile.
-    /// - A `CachedFilter` that `cache_filter` made, behind a reference, an `Arc` or a `Box`. It
+    /// - A `CachedFilter` that `cache` made, behind a reference, an `Arc` or a `Box`. It
     ///   counts the points of a cluster that pass in constant time, so the cost grows with the
     ///   items of the tile, not with the points in them.
     /// - A `CombinedFilter` of cached filters, by value or by reference, which a query evaluates
@@ -409,11 +359,11 @@ impl<P> Supercluster<P> {
     /// let supercluster = Supercluster::load(Options::default(), stations, |station| {
     ///     Some([station.0, station.1])
     /// })?;
-    /// let available = supercluster.cache_filter(|station| station.3);
+    /// let available = supercluster.filter(|station| station.3).cache();
     ///
     /// // A condition per request, a cached one, or cached ones combined, give the same tile
     /// let fast = supercluster.filter(|station| station.2 >= 50 && station.3);
-    /// let cached_fast = supercluster.cache_filter(|station| station.2 >= 50);
+    /// let cached_fast = supercluster.filter(|station| station.2 >= 50).cache();
     ///
     /// let filtered = supercluster.with_filter(&fast)?.tile(0, 0, 0);
     ///
@@ -969,7 +919,7 @@ mod tests {
             .with_filter(supercluster.filter(|point| point.keep))
             .unwrap()
             .tile(0, 0, 0);
-        let cached_filter = supercluster.cache_filter(|point| point.keep);
+        let cached_filter = supercluster.filter(|point| point.keep).cache();
 
         // The same points left, from a closure and from a cached filter, give equal tiles, and
         // other points left do not
@@ -1228,8 +1178,8 @@ mod tests {
         keep: fn(&P) -> bool,
         check: impl FnOnce(&[Vec<TileItem<'_, P>>]),
     ) {
-        let cached_filter = supercluster.cache_filter(keep);
-        let all = supercluster.cache_filter(|_| true);
+        let cached_filter = supercluster.filter(keep).cache();
+        let all = supercluster.filter(|_| true).cache();
         let cached_combined = cached_filter.and(&all).cache();
 
         check(&[
@@ -1635,7 +1585,7 @@ mod tests {
         assert!(matches!(items[0].item(), Item::Point { index: 0, .. }));
         assert_eq!(items[0].center(), None);
 
-        let cached_filter = supercluster.cache_filter(|point| point.keep);
+        let cached_filter = supercluster.filter(|point| point.keep).cache();
 
         assert_eq!(
             summarize(
@@ -1650,7 +1600,7 @@ mod tests {
     }
 
     #[test]
-    fn test_cache_filter_calls_the_filter_once_per_clustered_point() {
+    fn test_cache_calls_the_filter_once_per_clustered_point() {
         let supercluster = Supercluster::load(
             Options::default(),
             vec![
@@ -1661,16 +1611,16 @@ mod tests {
             |point| point.coordinates,
         )
         .unwrap();
-        let mut calls = 0;
-
-        // The filter can keep state, because it runs once per point, one after the other
-        let cached_filter = supercluster.cache_filter(|point| {
-            calls += 1;
-            point.keep
-        });
+        let calls = Cell::new(0);
+        let cached_filter = supercluster
+            .filter(|point| {
+                calls.set(calls.get() + 1);
+                point.keep
+            })
+            .cache();
 
         // The point without coordinates is left out
-        assert_eq!(calls, 2);
+        assert_eq!(calls.get(), 2);
         assert_eq!(
             summarize(
                 &supercluster
@@ -1702,7 +1652,7 @@ mod tests {
 
         for view in [supercluster.view(), supercluster.with_cluster_max_zoom(3)] {
             for filter in filters {
-                let cached_filter = supercluster.cache_filter(filter);
+                let cached_filter = supercluster.filter(filter).cache();
 
                 for z in 0..=5 {
                     for x in 0..1 << z {
@@ -1758,7 +1708,7 @@ mod tests {
     #[test]
     fn test_filtered_cluster_expansion_zoom_with_a_cached_filter_of_an_unknown_cluster() {
         let supercluster = load(&[(10.0, 50.0, true), (10.001, 50.0, true)]);
-        let cached_filter = supercluster.cache_filter(|point| point.keep);
+        let cached_filter = supercluster.filter(|point| point.keep).cache();
 
         assert_eq!(
             supercluster
@@ -1838,7 +1788,7 @@ mod tests {
             supercluster.with_filter(&filter).unwrap().tile(0, 0, 0)
         };
 
-        let cached = supercluster.cache_filter(|point| point.keep);
+        let cached = supercluster.filter(|point| point.keep).cache();
 
         assert_eq!(
             tile,
@@ -1885,8 +1835,8 @@ mod tests {
     fn test_with_filter_with_a_cached_filter_of_another_supercluster() {
         let small = load(&[(10.0, 50.0, true)]);
         let large = load(&create_spread_points(500));
-        let foreign = small.cache_filter(|point| point.keep);
-        let own = large.cache_filter(|point| point.keep);
+        let foreign = small.filter(|point| point.keep).cache();
+        let own = large.filter(|point| point.keep).cache();
         let rejected = Some(Error::ForeignCachedFilter);
 
         // On its own, or in a combined filter on either side, on every view
@@ -1903,7 +1853,7 @@ mod tests {
     #[test]
     fn test_clone_and_debug_of_a_filtered_view() {
         let supercluster = load(&create_spread_points(500));
-        let cached_filter = supercluster.cache_filter(|point| point.keep);
+        let cached_filter = supercluster.filter(|point| point.keep).cache();
         let filtered_view = supercluster
             .with_cluster_max_zoom(3)
             .with_filter(&cached_filter)
@@ -1929,7 +1879,7 @@ mod tests {
     #[test]
     fn test_filtered_tile_with_a_cached_filter_without_loaded_points() {
         let supercluster = load(&[]);
-        let cached_filter = supercluster.cache_filter(|point| point.keep);
+        let cached_filter = supercluster.filter(|point| point.keep).cache();
 
         assert!(supercluster
             .with_filter(&cached_filter)
@@ -1942,8 +1892,8 @@ mod tests {
     #[test]
     fn test_filtered_tile_with_a_cached_filter_of_one_point() {
         let supercluster = load(&[(10.0, 50.0, true)]);
-        let kept = supercluster.cache_filter(|point| point.keep);
-        let rejected = supercluster.cache_filter(|point| !point.keep);
+        let kept = supercluster.filter(|point| point.keep).cache();
+        let rejected = supercluster.filter(|point| !point.keep).cache();
 
         assert_eq!(
             summarize(&supercluster.with_filter(&kept).unwrap().tile(0, 0, 0).items),
@@ -1975,7 +1925,7 @@ mod tests {
             |point| point.coordinates,
         )
         .unwrap();
-        let cached_filter = supercluster.cache_filter(|point| point.keep);
+        let cached_filter = supercluster.filter(|point| point.keep).cache();
         let items = supercluster
             .with_filter(&cached_filter)
             .unwrap()

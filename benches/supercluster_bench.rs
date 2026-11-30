@@ -133,10 +133,10 @@ fn bench_many_points(c: &mut Criterion) {
         })
     });
 
-    let cached = supercluster.cache_filter(filter);
+    let cached = supercluster.filter(filter).cache();
 
     c.bench_function("cache filter of 10000 points", |b| {
-        b.iter(|| supercluster.cache_filter(filter))
+        b.iter(|| supercluster.filter(filter).cache())
     });
 
     c.bench_function(
@@ -218,10 +218,10 @@ fn bench_one_million_points(c: &mut Criterion) {
     });
 
     group.bench_function("cache filter", |b| {
-        b.iter(|| supercluster.cache_filter(filter))
+        b.iter(|| supercluster.filter(filter).cache())
     });
 
-    let cached = supercluster.cache_filter(filter);
+    let cached = supercluster.filter(filter).cache();
 
     group.bench_function("get cached filter tile with expansion zooms", |b| {
         b.iter(|| {
@@ -276,7 +276,7 @@ fn bench_one_million_points(c: &mut Criterion) {
     });
 
     // Cached filters made once per attribute, combined for every request
-    let north = supercluster.cache_filter(|point| point[1] > 0.0);
+    let north = supercluster.filter(|point| point[1] > 0.0).cache();
 
     group.bench_function("cache the combined filter of two cached filters", |b| {
         b.iter(|| cached.and(black_box(&north)).cache())

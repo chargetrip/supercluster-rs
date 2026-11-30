@@ -200,10 +200,16 @@ fn main() {
 
     // Cached, for example every 30 seconds: one cached filter per connector type, power and
     // availability
-    let ccs = supercluster.cache_filter(|station| station.connectors & CCS != 0);
-    let chademo = supercluster.cache_filter(|station| station.connectors & CHADEMO != 0);
-    let fast = supercluster.cache_filter(|station| station.power_kw >= 50);
-    let available = supercluster.cache_filter(|station| station.available);
+    let ccs = supercluster
+        .filter(|station| station.connectors & CCS != 0)
+        .cache();
+    let chademo = supercluster
+        .filter(|station| station.connectors & CHADEMO != 0)
+        .cache();
+    let fast = supercluster
+        .filter(|station| station.power_kw >= 50)
+        .cache();
+    let available = supercluster.filter(|station| station.available).cache();
 
     // Cached before the requests
     let cached_in_advance = ccs.or(&chademo).and(&fast).and(&available).cache();

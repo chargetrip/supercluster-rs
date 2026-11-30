@@ -79,7 +79,7 @@ fn main() -> Result<(), supercluster::Error> {
 
     // To filter many tiles the same way, run the filter once and reuse it until the availability
     // changes. The tiles then cost the same however many stations they hold.
-    let cached = supercluster.cache_filter(|station| station.available);
+    let cached = supercluster.filter(|station| station.available).cache();
 
     for tile_item in supercluster.with_filter(&cached)?.tile(0, 0, 0).items {
         println!(

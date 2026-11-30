@@ -159,7 +159,7 @@ The right filter depends on what you can prepare before the requests come in.
 | Way | Use it when your filter | Speed | When to refresh it |
 | --- | --- | --- | --- |
 | A `Filter`, made with `filter` | Changes with every request, such as a text search | Runs your closure on every point under the tile, so it is slow on zoomed-out tiles. | Never |
-| A `CachedFilter`, made with `cache_filter` | Is one condition you can prepare | The fastest on zoomed-out tiles, however many points they cover. | When the data your closure reads changes |
+| A `CachedFilter`, made with `filter(...).cache()` | Is one condition you can prepare | The fastest on zoomed-out tiles, however many points they cover. | When the data your closure reads changes |
 | A `CombinedFilter`, such as `a.or(&b).and(&c)` | Combines cached filters differently on each request | Far faster than a `Filter` on zoomed-out tiles, slower on zoomed-in ones. | Never |
 | A combined filter cached with `cache` | Combines them the same way on many requests | As fast as a `CachedFilter`. | When a cached filter it combines changes |
 
@@ -223,7 +223,7 @@ fn main() -> Result<(), supercluster::Error> {
 
 ### Filter with cached filters
 
-Make one `CachedFilter` per condition with `cache_filter`. On each request, combine them with their `and` and `or` methods and the `not` function, and pass the result to `with_filter`.
+Make one `CachedFilter` per condition with `filter(...).cache()`. On each request, combine them with their `and` and `or` methods and the `not` function, and pass the result to `with_filter`.
 
 ```rust
 use supercluster::{not, Item, Options, Supercluster};
@@ -247,8 +247,8 @@ fn main() -> Result<(), supercluster::Error> {
     )?;
 
     // One cached filter per condition, made once and reused by every request
-    let fast = supercluster.cache_filter(|station| station.power_kw >= 50);
-    let available = supercluster.cache_filter(|station| station.available);
+    let fast = supercluster.filter(|station| station.power_kw >= 50).cache();
+    let available = supercluster.filter(|station| station.available).cache();
 
     // Per request: combine what the request asks for, which the query evaluates on its tile only
     let items = supercluster.with_filter(fast.and(&available))?.tile(0, 0, 0).items;
@@ -589,7 +589,7 @@ The `tracing` feature reports a summary per load at the `debug` level, with fiel
 
 ### New in version 4
 
-`with_filter` returns a view whose `tile` and `cluster_expansion_zoom` keep only the points that pass a filter. `filter` runs a closure on each query, `cache_filter` runs one once for many tiles, and cached filters combine with their `and` and `or` methods and the `not` function. `with_cluster_max_zoom` lowers the zoom level to cluster on for a single request, and `cluster` finds a cluster by its ID. See [Filter what a tile shows](#filter-what-a-tile-shows) and [Lower the maximum zoom level for one request](#lower-the-maximum-zoom-level-for-one-request).
+`with_filter` returns a view whose `tile` and `cluster_expansion_zoom` keep only the points that pass a filter. `filter` runs a closure on each query, and its `cache` runs it once for many tiles. Cached filters combine with their `and` and `or` methods and the `not` function. `with_cluster_max_zoom` lowers the zoom level to cluster on for a single request, and `cluster` finds a cluster by its ID. See [Filter what a tile shows](#filter-what-a-tile-shows) and [Lower the maximum zoom level for one request](#lower-the-maximum-zoom-level-for-one-request).
 
 ## Safety
 

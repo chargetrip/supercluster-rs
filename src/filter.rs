@@ -1,24 +1,25 @@
 //! # Filter module
 //!
 //! Contains the filters that `with_filter` takes: a `Filter`, which runs a closure on the
-//! points of each query, a `CachedFilter`, which `Supercluster::cache_filter` finds once so many
-//! queries can reuse it, and their combined filters, with the bit sets the filtered queries share.
+//! points of each query, a `CachedFilter`, which `cache` finds once so many queries can reuse it,
+//! and their combined filters, with the bit sets the filtered queries share.
 
-use crate::sums::{sub, sum_bits, Positions, Sums};
+use crate::{
+    sums::{sub, sum_bits, Positions, Sums},
+    Supercluster,
+};
 
 use std::{
     borrow::Borrow,
     fmt::{self, Debug, Formatter},
-    iter,
-    marker::PhantomData,
-    mem,
+    iter, mem,
     ops::Range,
     ptr,
     sync::{Arc, Weak},
 };
 
-/// The points of a supercluster that pass a closure, found once by `Supercluster::cache_filter` so
-/// that many queries can reuse them. It is a snapshot and does not follow the data the closure
+/// The points of a supercluster that pass a closure, found once by `Filter::cache` so that many
+/// queries can reuse them. It is a snapshot and does not follow the data the closure
 /// read, so make a new one when that data changes.
 ///
 /// It holds one bit per point, and a count and a sum of the positions for every 64 points. A query
@@ -28,8 +29,8 @@ use std::{
 ///
 /// A cached filter works with the supercluster that made it and with its clones, which hold the
 /// same points in the same order. `with_filter` on any other supercluster returns
-/// `Error::ForeignCachedFilter`, even if it was loaded from the same points. See
-/// `Supercluster::cache_filter` for an example.
+/// `Error::ForeignCachedFilter`, even if it was loaded from the same points. See `Filter::cache`
+/// for an example.
 #[derive(Clone)]
 pub struct CachedFilter {
     /// One bit per point, in the order of `Supercluster::points`, set when the point passes.
@@ -144,8 +145,8 @@ impl CachedFilter {
     /// })?;
     ///
     /// // Cache once per attribute, then combine them for each request
-    /// let fast = supercluster.cache_filter(|station| station.2 >= 50);
-    /// let available = supercluster.cache_filter(|station| station.3);
+    /// let fast = supercluster.filter(|station| station.2 >= 50).cache();
+    /// let available = supercluster.filter(|station| station.3).cache();
     ///
     /// // The items borrow the cached filters, not the combined filter, so it can be a temporary
     /// let items = supercluster.with_filter(fast.and(&available))?.tile(0, 0, 0).items;
@@ -176,7 +177,7 @@ impl CachedFilter {
     ///     Some([point.0, point.1])
     /// })?;
     ///
-    /// assert_eq!(supercluster.cache_filter(|point| point.2).count(), 2);
+    /// assert_eq!(supercluster.filter(|point| point.2).cache().count(), 2);
     /// # Ok::<(), supercluster::Error>(())
     /// ```
     #[must_use]
@@ -314,8 +315,8 @@ impl<'s> CombinedFilter<'s> {
     /// let supercluster = Supercluster::load(Options::default(), stations, |station| {
     ///     Some([station.0, station.1])
     /// })?;
-    /// let fast = supercluster.cache_filter(|station| station.2 >= 50);
-    /// let available = supercluster.cache_filter(|station| station.3);
+    /// let fast = supercluster.filter(|station| station.2 >= 50).cache();
+    /// let available = supercluster.filter(|station| station.3).cache();
     ///
     /// // A cache can keep it, because it does not borrow `fast` and `available`
     /// let cached: CachedFilter = fast.and(&available).cache();
@@ -394,8 +395,8 @@ impl<'s> CombinedFilter<'s> {
 /// let supercluster = Supercluster::load(Options::default(), stations, |station| {
 ///     Some([station.0, station.1])
 /// })?;
-/// let fast = supercluster.cache_filter(|station| station.2 >= 50);
-/// let available = supercluster.cache_filter(|station| station.3);
+/// let fast = supercluster.filter(|station| station.2 >= 50).cache();
+/// let available = supercluster.filter(|station| station.3).cache();
 ///
 /// // The stations that are slow or not available
 /// let items = supercluster.with_filter(not(&fast).or(not(&available)))?.tile(0, 0, 0).items;
@@ -434,31 +435,77 @@ impl Debug for CombinedFilter<'_> {
 ///
 /// It runs nothing when it is made and caches nothing, so every query reads the current data. A
 /// query runs the closure on the points under its tile only, so a zoomed-out tile, which covers
-/// the most points, costs the most. `Supercluster::cache_filter` runs a closure once on every point
-/// instead, for many queries to reuse.
+/// the most points, costs the most. `cache` runs the closure once on every point instead, for many
+/// queries to reuse.
 ///
-/// It holds only the closure, and a query runs it on its own points, so it works with every
-/// supercluster of the same type of points. See `Supercluster::filter` for an example.
-pub struct Filter<P, F> {
+/// It borrows the supercluster that made it, whose points `cache` reads. A query runs the closure
+/// on its own points, so it works with every supercluster of the same type of points. See
+/// `Supercluster::filter` for an example.
+pub struct Filter<'a, P, F> {
+    /// The supercluster that made the filter.
+    supercluster: &'a Supercluster<P>,
+
     /// The closure, which returns `true` for a point that passes.
     filter: F,
-
-    /// The type of the points the closure takes, which the filter holds none of.
-    points: PhantomData<fn(&P)>,
 }
 
-impl<P, F> Filter<P, F> {
-    /// Create a filter that runs `filter` on the points of each query.
-    pub(crate) fn new(filter: F) -> Self {
+impl<'a, P, F> Filter<'a, P, F> {
+    /// Create a filter that runs `filter` on the points of each query, made by `supercluster`.
+    pub(crate) fn new(supercluster: &'a Supercluster<P>, filter: F) -> Self {
         Filter {
+            supercluster,
             filter,
-            points: PhantomData,
         }
     }
 }
 
-// Written by hand, because a closure has nothing to print.
-impl<P, F> Debug for Filter<P, F> {
+impl<P, F: Fn(&P) -> bool> Filter<'_, P, F> {
+    /// Run the closure once on every point that was clustered, and cache which ones pass, for the
+    /// queries of `with_filter` to reuse. The points do not change after `load`, so cache it again
+    /// only when the closure reads data that changes, outside the points or shared through them.
+    ///
+    /// The scan does not branch on what the closure returns, so it runs as fast as the closure
+    /// allows. It then sums the positions of the points that pass, so a tile finds the center of
+    /// the points left in a cluster without reading them.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use supercluster::{Supercluster, Options};
+    ///
+    /// // A point is a longitude, a latitude and whether it is available
+    /// let points = vec![(10.0, 50.0, true), (10.001, 50.0, false), (10.002, 50.0, true)];
+    /// let supercluster = Supercluster::load(Options::default(), points, |point| {
+    ///     Some([point.0, point.1])
+    /// })?;
+    ///
+    /// // Run the filter once, then reuse it for every tile until the availability changes
+    /// let available = supercluster.filter(|point| point.2).cache();
+    /// let items = supercluster.with_filter(&available)?.tile(0, 0, 0).items;
+    ///
+    /// // The cluster holds the two available points and moves to their center
+    /// assert_eq!(items[0].count(), 2);
+    ///
+    /// let [lng, lat] = items[0].center().unwrap();
+    ///
+    /// assert!((lng - 10.001).abs() < 1e-9 && (lat - 50.0).abs() < 1e-9);
+    /// # Ok::<(), supercluster::Error>(())
+    /// ```
+    #[must_use]
+    pub fn cache(&self) -> CachedFilter {
+        let supercluster = self.supercluster;
+        let points = &supercluster.points()[..supercluster.clustered_points()];
+
+        CachedFilter::new(
+            filter_bits(points, &self.filter).collect(),
+            points.len(),
+            Some(supercluster.positions()),
+        )
+    }
+}
+
+// Written by hand, because a closure has nothing to print, and the supercluster prints every point.
+impl<P, F> Debug for Filter<'_, P, F> {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
         formatter.debug_struct("Filter").finish_non_exhaustive()
     }
@@ -470,9 +517,9 @@ impl<P, F> Debug for Filter<P, F> {
 /// the points. Only this crate implements it.
 pub trait AsFilter<'s, P>: private::Sealed<'s, P> {}
 
-impl<'s, P, F: Fn(&P) -> bool> AsFilter<'s, P> for Filter<P, F> {}
+impl<'s, P, F: Fn(&P) -> bool> AsFilter<'s, P> for Filter<'_, P, F> {}
 
-impl<'s, P, F: Fn(&P) -> bool> AsFilter<'s, P> for &Filter<P, F> {}
+impl<'s, P, F: Fn(&P) -> bool> AsFilter<'s, P> for &Filter<'_, P, F> {}
 
 impl<'s, P, T: Borrow<CachedFilter> + ?Sized> AsFilter<'s, P> for &'s T {}
 
@@ -509,7 +556,7 @@ pub(crate) mod private {
     }
 }
 
-impl<'s, P, F: Fn(&P) -> bool> private::Sealed<'s, P> for Filter<P, F> {
+impl<'s, P, F: Fn(&P) -> bool> private::Sealed<'s, P> for Filter<'_, P, F> {
     fn matches(
         &self,
         points: &[P],
@@ -549,7 +596,7 @@ impl<'s, P, F: Fn(&P) -> bool> private::Sealed<'s, P> for Filter<P, F> {
     }
 }
 
-impl<'s, P, F: Fn(&P) -> bool> private::Sealed<'s, P> for &Filter<P, F> {
+impl<'s, P, F: Fn(&P) -> bool> private::Sealed<'s, P> for &Filter<'_, P, F> {
     fn matches(
         &self,
         points: &[P],
@@ -947,7 +994,7 @@ fn sum_passing(
 /// Run the filter on every point and yield the results as bits, 64 points per word. It does not
 /// branch on what the filter returns, because the processor cannot predict a filter that keeps
 /// points here and there, and a wrong guess per point costs more than the filter.
-pub(crate) fn filter_bits<'p, P>(
+fn filter_bits<'p, P>(
     points: &'p [P],
     mut filter: impl FnMut(&P) -> bool + 'p,
 ) -> impl Iterator<Item = u64> + 'p {
@@ -1060,7 +1107,7 @@ mod tests {
         let points: Vec<[f64; 2]> = (0..130).map(|i| [f64::from(i), 0.0]).collect();
         let supercluster =
             Supercluster::load(Options::default(), points, |point| Some(*point)).unwrap();
-        let cached_filter = supercluster.cache_filter(|point| point[0] % 3.0 == 0.0);
+        let cached_filter = supercluster.filter(|point| point[0] % 3.0 == 0.0).cache();
 
         // The output counts the points that pass instead of printing every bit
         assert_eq!(
@@ -1070,25 +1117,29 @@ mod tests {
     }
 
     #[test]
-    fn test_and_matches_cache_filter_with_both_filters() {
+    fn test_and_matches_a_filter_of_both_conditions() {
         let supercluster = load_spread_points(500);
         let (third, northern) = (
-            supercluster.cache_filter(every_third),
-            supercluster.cache_filter(north),
+            supercluster.filter(every_third).cache(),
+            supercluster.filter(north).cache(),
         );
-        let selected = supercluster.cache_filter(|point| every_third(point) && north(point));
+        let selected = supercluster
+            .filter(|point| every_third(point) && north(point))
+            .cache();
 
         assert_same_results(&supercluster, &third.and(&northern), &selected);
     }
 
     #[test]
-    fn test_or_matches_cache_filter_with_either_filter() {
+    fn test_or_matches_a_filter_of_either_condition() {
         let supercluster = load_spread_points(500);
         let (third, northern) = (
-            supercluster.cache_filter(every_third),
-            supercluster.cache_filter(north),
+            supercluster.filter(every_third).cache(),
+            supercluster.filter(north).cache(),
         );
-        let selected = supercluster.cache_filter(|point| every_third(point) || north(point));
+        let selected = supercluster
+            .filter(|point| every_third(point) || north(point))
+            .cache();
 
         assert_same_results(&supercluster, &third.or(&northern), &selected);
     }
@@ -1097,10 +1148,12 @@ mod tests {
     fn test_and_with_a_negated_filter() {
         let supercluster = load_spread_points(500);
         let (third, northern) = (
-            supercluster.cache_filter(every_third),
-            supercluster.cache_filter(north),
+            supercluster.filter(every_third).cache(),
+            supercluster.filter(north).cache(),
         );
-        let selected = supercluster.cache_filter(|point| every_third(point) && !north(point));
+        let selected = supercluster
+            .filter(|point| every_third(point) && !north(point))
+            .cache();
 
         assert_same_results(&supercluster, &third.and(not(&northern)), &selected);
     }
@@ -1109,8 +1162,8 @@ mod tests {
     fn test_not_of_a_cached_filter() {
         // 500 points, so the last word has bits past the last point, which `not` must not count
         let supercluster = load_spread_points(500);
-        let third = supercluster.cache_filter(every_third);
-        let selected = supercluster.cache_filter(|point| !every_third(point));
+        let third = supercluster.filter(every_third).cache();
+        let selected = supercluster.filter(|point| !every_third(point)).cache();
 
         assert_same_results(&supercluster, &not(&third), &selected);
         assert_eq!(not(&third).cache().count(), 500 - third.count());
@@ -1119,7 +1172,7 @@ mod tests {
     #[test]
     fn test_not_of_a_negated_filter() {
         let supercluster = load_spread_points(500);
-        let third = supercluster.cache_filter(every_third);
+        let third = supercluster.filter(every_third).cache();
 
         assert_same_results(&supercluster, &not(not(&third)), &third);
     }
@@ -1128,10 +1181,12 @@ mod tests {
     fn test_or_with_negated_filters() {
         let supercluster = load_spread_points(500);
         let (third, northern) = (
-            supercluster.cache_filter(every_third),
-            supercluster.cache_filter(north),
+            supercluster.filter(every_third).cache(),
+            supercluster.filter(north).cache(),
         );
-        let selected = supercluster.cache_filter(|point| !every_third(point) || !north(point));
+        let selected = supercluster
+            .filter(|point| !every_third(point) || !north(point))
+            .cache();
 
         assert_same_results(&supercluster, &not(&third).or(not(&northern)), &selected);
     }
@@ -1140,10 +1195,12 @@ mod tests {
     fn test_and_with_negated_filters() {
         let supercluster = load_spread_points(500);
         let (third, northern) = (
-            supercluster.cache_filter(every_third),
-            supercluster.cache_filter(north),
+            supercluster.filter(every_third).cache(),
+            supercluster.filter(north).cache(),
         );
-        let selected = supercluster.cache_filter(|point| !every_third(point) && !north(point));
+        let selected = supercluster
+            .filter(|point| !every_third(point) && !north(point))
+            .cache();
 
         assert_same_results(&supercluster, &not(&third).and(not(&northern)), &selected);
     }
@@ -1152,13 +1209,14 @@ mod tests {
     fn test_not_of_a_combined_filter() {
         let supercluster = load_spread_points(500);
         let (third, northern, eastern) = (
-            supercluster.cache_filter(every_third),
-            supercluster.cache_filter(north),
-            supercluster.cache_filter(east),
+            supercluster.filter(every_third).cache(),
+            supercluster.filter(north).cache(),
+            supercluster.filter(east).cache(),
         );
         let combined = eastern.and(not(third.or(&northern)));
-        let selected =
-            supercluster.cache_filter(|point| east(point) && !(every_third(point) || north(point)));
+        let selected = supercluster
+            .filter(|point| east(point) && !(every_third(point) || north(point)))
+            .cache();
 
         assert_same_results(&supercluster, &combined, &selected);
     }
@@ -1167,15 +1225,16 @@ mod tests {
     fn test_and_in_one_expression() {
         let supercluster = load_spread_points(500);
         let (third, northern, eastern) = (
-            supercluster.cache_filter(every_third),
-            supercluster.cache_filter(north),
-            supercluster.cache_filter(east),
+            supercluster.filter(every_third).cache(),
+            supercluster.filter(north).cache(),
+            supercluster.filter(east).cache(),
         );
 
         // A combined filter takes the next cached filter by value, so a chain needs no variables
         let combined = third.or(&northern).and(&eastern);
-        let selected =
-            supercluster.cache_filter(|point| (every_third(point) || north(point)) && east(point));
+        let selected = supercluster
+            .filter(|point| (every_third(point) || north(point)) && east(point))
+            .cache();
 
         assert_same_results(&supercluster, &combined, &selected);
     }
@@ -1184,13 +1243,14 @@ mod tests {
     fn test_and_of_a_combined_filter() {
         let supercluster = load_spread_points(500);
         let (third, northern, eastern) = (
-            supercluster.cache_filter(every_third),
-            supercluster.cache_filter(north),
-            supercluster.cache_filter(east),
+            supercluster.filter(every_third).cache(),
+            supercluster.filter(north).cache(),
+            supercluster.filter(east).cache(),
         );
         let combined = third.and(northern.and(not(&eastern)));
-        let selected =
-            supercluster.cache_filter(|point| every_third(point) && north(point) && !east(point));
+        let selected = supercluster
+            .filter(|point| every_third(point) && north(point) && !east(point))
+            .cache();
 
         assert_same_results(&supercluster, &combined, &selected);
     }
@@ -1199,16 +1259,17 @@ mod tests {
     fn test_and_with_a_borrowed_combined_filter() {
         let supercluster = load_spread_points(500);
         let (third, northern, eastern) = (
-            supercluster.cache_filter(every_third),
-            supercluster.cache_filter(north),
-            supercluster.cache_filter(east),
+            supercluster.filter(every_third).cache(),
+            supercluster.filter(north).cache(),
+            supercluster.filter(east).cache(),
         );
         let either = third.or(&northern);
 
         // A borrowed combined filter is copied into the new one, so it stays usable
         let combined = eastern.and(&either);
-        let selected =
-            supercluster.cache_filter(|point| east(point) && (every_third(point) || north(point)));
+        let selected = supercluster
+            .filter(|point| east(point) && (every_third(point) || north(point)))
+            .cache();
 
         assert_same_results(&supercluster, &combined, &selected);
         assert_eq!(
@@ -1221,10 +1282,12 @@ mod tests {
     fn test_filtered_tile_with_a_temporary_combined_filter() {
         let supercluster = load_spread_points(500);
         let (third, northern) = (
-            supercluster.cache_filter(every_third),
-            supercluster.cache_filter(north),
+            supercluster.filter(every_third).cache(),
+            supercluster.filter(north).cache(),
         );
-        let selected = supercluster.cache_filter(|point| every_third(point) && north(point));
+        let selected = supercluster
+            .filter(|point| every_third(point) && north(point))
+            .cache();
 
         // The items borrow the cached filters, not the view or the combined filter, so they outlive
         // both
@@ -1252,9 +1315,11 @@ mod tests {
     #[test]
     fn test_filtered_tile_with_cached_filters_behind_an_arc_or_a_box() {
         let supercluster = load_spread_points(500);
-        let third = Arc::new(supercluster.cache_filter(every_third));
-        let northern = Box::new(supercluster.cache_filter(north));
-        let selected = supercluster.cache_filter(|point| every_third(point) && north(point));
+        let third = Arc::new(supercluster.filter(every_third).cache());
+        let northern = Box::new(supercluster.filter(north).cache());
+        let selected = supercluster
+            .filter(|point| every_third(point) && north(point))
+            .cache();
 
         // The queries and the operators take them as they are
         assert_eq!(
@@ -1265,9 +1330,9 @@ mod tests {
     }
 
     #[test]
-    fn test_cache_filter_does_not_keep_the_positions_of_a_dropped_supercluster() {
+    fn test_cache_does_not_keep_the_positions_of_a_dropped_supercluster() {
         let supercluster = load_spread_points(500);
-        let cached_filter = supercluster.cache_filter(every_third);
+        let cached_filter = supercluster.filter(every_third).cache();
         let positions = Arc::downgrade(supercluster.positions());
 
         drop(supercluster);
@@ -1293,7 +1358,7 @@ mod tests {
     #[test]
     fn test_filtered_tile_with_a_cached_filter_of_a_clone() {
         let supercluster = load_spread_points(500);
-        let cached_filter = supercluster.cache_filter(every_third);
+        let cached_filter = supercluster.filter(every_third).cache();
         let clone = supercluster.clone();
 
         // A clone shares the positions, so it accepts the cached filters of the original
@@ -1306,7 +1371,7 @@ mod tests {
     #[test]
     fn test_cache_of_a_single_cached_filter() {
         let supercluster = load_spread_points(130);
-        let cached_filter = supercluster.cache_filter(every_third);
+        let cached_filter = supercluster.filter(every_third).cache();
 
         assert_same_results(
             &supercluster,
@@ -1319,9 +1384,9 @@ mod tests {
     fn test_debug_of_a_combined_filter() {
         let supercluster = load_spread_points(10);
         let (third, northern, all) = (
-            supercluster.cache_filter(every_third),
-            supercluster.cache_filter(north),
-            supercluster.cache_filter(|_| true),
+            supercluster.filter(every_third).cache(),
+            supercluster.filter(north).cache(),
+            supercluster.filter(|_| true).cache(),
         );
 
         // A combined filter computes nothing, so it tells how many cached filters it combines
@@ -1335,8 +1400,8 @@ mod tests {
     fn test_and_with_a_cached_filter_of_another_supercluster() {
         let small = load_spread_points(10);
         let large = load_spread_points(500);
-        let small_cached_filter = small.cache_filter(|_| true);
-        let large_cached_filter = large.cache_filter(|_| true);
+        let small_cached_filter = small.filter(|_| true).cache();
+        let large_cached_filter = large.filter(|_| true).cache();
 
         // The words that the smaller cached filter lacks count as no bit set
         assert_eq!(
@@ -1355,7 +1420,7 @@ mod tests {
         );
 
         // Inverted, the words it lacks have every bit set, as when `not` inverts them on its own
-        let none = large.cache_filter(|_| false);
+        let none = large.filter(|_| false).cache();
 
         for combined in [
             none.or(not(&small_cached_filter)),
@@ -1386,7 +1451,7 @@ mod tests {
     #[test]
     fn test_and_without_points() {
         let supercluster = load_spread_points(0);
-        let cached_filter = supercluster.cache_filter(|_| true);
+        let cached_filter = supercluster.filter(|_| true).cache();
         let combined = cached_filter.and(&cached_filter);
 
         assert_eq!(
@@ -1404,7 +1469,7 @@ mod tests {
     #[test]
     fn test_not_without_points() {
         let supercluster = load_spread_points(0);
-        let cached_filter = supercluster.cache_filter(|_| false);
+        let cached_filter = supercluster.filter(|_| false).cache();
         let negated = not(&cached_filter);
 
         assert_eq!(
@@ -1423,8 +1488,8 @@ mod tests {
     fn test_not_with_one_point() {
         let supercluster = load_spread_points(1);
         let (all, none) = (
-            supercluster.cache_filter(|_| true),
-            supercluster.cache_filter(|_| false),
+            supercluster.filter(|_| true).cache(),
+            supercluster.filter(|_| false).cache(),
         );
 
         // The point fails `not(&all)`, and passes `not(&none)` on its own
