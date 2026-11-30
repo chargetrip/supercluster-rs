@@ -369,6 +369,7 @@ impl<P> Supercluster<P> {
 
         CachedFilter::new(
             filter_bits(points, filter).collect(),
+            points.len(),
             Some(self.positions()),
         )
     }

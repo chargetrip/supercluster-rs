@@ -23,8 +23,8 @@ use std::{
 ///
 /// It holds one bit per point, and a count and a sum of the positions for every 64 points. A query
 /// counts the points of a cluster that pass, and finds their center, with a few lookups, however
-/// large the cluster is. A million points take about 445 KB. `and`, `or` and `and_not` combine
-/// cached filters into a `CombinedFilter`.
+/// large the cluster is. A million points take about 445 KB. The `and` and `or` methods and the
+/// `not` function combine cached filters into a `CombinedFilter`.
 ///
 /// A cached filter works with the supercluster that made it and with its clones, which hold the
 /// same points in the same order. `with_filter` on any other supercluster returns
@@ -34,6 +34,9 @@ use std::{
 pub struct CachedFilter {
     /// One bit per point, in the order of `Supercluster::points`, set when the point passes.
     words: Vec<u64>,
+
+    /// The number of points, whose bits the words hold.
+    points: usize,
 
     /// The number of bits set before every word, followed by the number in all of them.
     ranks: Vec<u32>,
@@ -50,9 +53,20 @@ pub struct CachedFilter {
 }
 
 impl CachedFilter {
-    /// Create a cached filter from one bit per point, set when the point passes, and the positions
-    /// of the points of its supercluster, or `None` when it was dropped.
-    pub(crate) fn new(words: Vec<u64>, positions: Option<&Arc<Positions>>) -> Self {
+    /// Create a cached filter from one bit per point of `points` points, set when the point
+    /// passes, and the positions of the points of its supercluster, or `None` when it was dropped.
+    /// The bits past the last point are cleared.
+    pub(crate) fn new(
+        mut words: Vec<u64>,
+        points: usize,
+        positions: Option<&Arc<Positions>>,
+    ) -> Self {
+        debug_assert_eq!(words.len(), points.div_ceil(64));
+
+        if let (Some(last), 1..) = (words.last_mut(), points % 64) {
+            *last &= (1 << (points % 64)) - 1;
+        }
+
         let mut ranks = Vec::with_capacity(words.len() + 1);
         let mut rank = 0;
 
@@ -74,6 +88,7 @@ impl CachedFilter {
 
         CachedFilter {
             words,
+            points,
             ranks,
             sums,
             positions: positions.map_or_else(Weak::new, Arc::downgrade),
@@ -147,11 +162,6 @@ impl CachedFilter {
         CombinedFilter::from(self).or(other)
     }
 
-    /// Combine the points that pass this cached filter but not `other`, like `and`.
-    pub fn and_not<'s>(&'s self, other: impl Into<CombinedFilter<'s>>) -> CombinedFilter<'s> {
-        CombinedFilter::from(self).and_not(other)
-    }
-
     /// Get the number of points of the supercluster that pass, which it counts once, when it is
     /// made.
     ///
@@ -208,17 +218,17 @@ impl Debug for CachedFilter {
     }
 }
 
-/// A filter that combines cached filters with `and`, `or` and `and_not`, which each query works out
-/// again, on the points of its tile only. It borrows the cached filters and runs nothing when it is
-/// made.
+/// A filter that combines cached filters with the `and` and `or` methods and the `not` function,
+/// which each query works out again, on the points of its tile only. It borrows the cached filters
+/// and runs nothing when it is made.
 ///
 /// Its cost grows with the points of the tile, not with all the points. Nothing is cached, so it
 /// always reads the current cached filters. `cache` turns it into a `CachedFilter`, which a query
 /// reads in constant time, to keep a combined filter that many queries share. It combines cached
 /// filters only, because a `Filter` runs its closure on each query instead.
 ///
-/// Its own `and`, `or` and `and_not` take it by value, so one expression combines any number of
-/// cached filters, such as `a.or(&b).and(&c)`. To use a combined filter in another one and keep it,
+/// Its own `and` and `or` take it by value, so one expression combines any number of cached
+/// filters, such as `a.or(&b).and(not(&c))`. To use a combined filter in another one and keep it,
 /// pass a reference to it, which copies its steps.
 #[derive(Clone)]
 pub struct CombinedFilter<'s> {
@@ -232,13 +242,28 @@ enum Step<'s> {
     /// Take the bits of a cached filter.
     Take(&'s CachedFilter),
 
-    /// Keep the bits that the last two have both.
+    /// Invert the bits of the last one.
+    Not,
+
+    /// Combine the last two into one.
+    Combine(Operation),
+}
+
+/// How a step combines the last two bit sets into one.
+#[derive(Clone, Copy)]
+enum Operation {
+    /// Keep the bits that both have.
     And,
 
-    /// Keep the bits that either of the last two has.
+    /// Keep the bits that either has.
     Or,
 
-    /// Keep the bits of the second to last that the last one does not have.
+    /// Keep the bits of the first, and the ones the second does not have, which `or` of a `not`
+    /// becomes, like `AndNot`.
+    OrNot,
+
+    /// Keep the bits of the first that the second does not have, which `and` of a `not` becomes,
+    /// so it reads the bits once instead of inverting them first.
     AndNot,
 }
 
@@ -263,20 +288,13 @@ impl<'s> CombinedFilter<'s> {
     /// `CachedFilter::and`.
     #[must_use]
     pub fn and(self, other: impl Into<CombinedFilter<'s>>) -> CombinedFilter<'s> {
-        self.combine(other.into(), Step::And)
+        self.combine(other.into(), Operation::And, Operation::AndNot)
     }
 
     /// Combine the points that pass this combined filter, `other` or both, like `CachedFilter::or`.
     #[must_use]
     pub fn or(self, other: impl Into<CombinedFilter<'s>>) -> CombinedFilter<'s> {
-        self.combine(other.into(), Step::Or)
-    }
-
-    /// Combine the points that pass this combined filter but not `other`, like
-    /// `CachedFilter::and_not`.
-    #[must_use]
-    pub fn and_not(self, other: impl Into<CombinedFilter<'s>>) -> CombinedFilter<'s> {
-        self.combine(other.into(), Step::AndNot)
+        self.combine(other.into(), Operation::Or, Operation::OrNot)
     }
 
     /// Evaluate the combined filter on every point into a `CachedFilter`, which a query reads in
@@ -307,18 +325,15 @@ impl<'s> CombinedFilter<'s> {
     /// ```
     #[must_use]
     pub fn cache(&self) -> CachedFilter {
-        let words = self
-            .steps
-            .iter()
-            .map(|step| match step {
-                Step::Take(cached) => cached.words.len(),
-                _ => 0,
-            })
+        let points = self
+            .cached_filters()
+            .map(|cached| cached.points)
             .max()
             .unwrap_or_default();
         let mut scratch = Scratch::default();
 
-        let words = mem::take(evaluate(&self.steps, 0..words, &mut scratch));
+        // `not` sets the bits past the last point, which `CachedFilter::new` clears
+        let words = mem::take(evaluate(&self.steps, 0..points.div_ceil(64), &mut scratch));
 
         // The sums are built now from the positions of the supercluster of the cached filters. When
         // the cached filters come from different superclusters, or theirs was dropped, the result
@@ -329,7 +344,7 @@ impl<'s> CombinedFilter<'s> {
             .filter(|first| cached.all(|other| other.positions.ptr_eq(&first.positions)))
             .and_then(|first| first.positions.upgrade());
 
-        CachedFilter::new(words, positions.as_ref())
+        CachedFilter::new(words, points, positions.as_ref())
     }
 
     /// Iterate over the cached filters the combined filter combines.
@@ -340,13 +355,66 @@ impl<'s> CombinedFilter<'s> {
         })
     }
 
-    /// Combine this combined filter with `other` in one more step.
-    fn combine(mut self, other: CombinedFilter<'s>, step: Step<'s>) -> CombinedFilter<'s> {
+    /// Combine this combined filter with `other` in one more step, with `operation`, or with
+    /// `negated` when `other` is a `not`, which reads the bits of `other` once instead of inverting
+    /// them first.
+    fn combine(
+        mut self,
+        mut other: CombinedFilter<'s>,
+        operation: Operation,
+        negated: Operation,
+    ) -> CombinedFilter<'s> {
+        // The last step is the root of `other`
+        let operation = match other.steps.last() {
+            Some(Step::Not) => {
+                other.steps.pop();
+                negated
+            }
+            _ => operation,
+        };
+
         self.steps.extend(other.steps);
-        self.steps.push(step);
+        self.steps.push(Step::Combine(operation));
 
         self
     }
+}
+
+/// Keep the points that do not pass `filter`: a cached filter, behind a reference, an `Arc` or a
+/// `Box`, or a combined filter, by value or by reference. Like `and` and `or`, it runs nothing, and
+/// a query evaluates it on the points of its tile only.
+///
+/// # Examples
+///
+/// ```
+/// use supercluster::{not, Supercluster, Options};
+///
+/// // A station is a longitude, a latitude, its power in kW and whether it is available
+/// let stations = vec![(10.0, 50.0, 150, true), (10.001, 50.0, 150, false), (10.002, 50.0, 11, true)];
+/// let supercluster = Supercluster::load(Options::default(), stations, |station| {
+///     Some([station.0, station.1])
+/// })?;
+/// let fast = supercluster.cache_filter(|station| station.2 >= 50);
+/// let available = supercluster.cache_filter(|station| station.3);
+///
+/// // The stations that are slow or not available
+/// let items = supercluster.with_filter(not(&fast).or(not(&available)))?.tile(0, 0, 0).items;
+///
+/// assert_eq!(items[0].count(), 2);
+/// # Ok::<(), supercluster::Error>(())
+/// ```
+#[must_use]
+pub fn not<'s>(filter: impl Into<CombinedFilter<'s>>) -> CombinedFilter<'s> {
+    let mut filter = filter.into();
+
+    // The last step is the root of the filter, so a negated filter loses its `not` instead
+    if let Some(Step::Not) = filter.steps.last() {
+        filter.steps.pop();
+    } else {
+        filter.steps.push(Step::Not);
+    }
+
+    filter
 }
 
 // Written by hand, because a derive would print the cached filters it combines.
@@ -620,22 +688,34 @@ fn evaluate<'b>(
     let mut steps = steps.iter().peekable();
 
     while let Some(&step) = steps.next() {
-        let Step::Take(cached) = step else {
-            // An operation after two buffers combines the top one into the one below it
-            top -= 1;
+        let cached = match step {
+            Step::Take(cached) => cached,
+            Step::Not => {
+                scratch.stack[top - 1]
+                    .iter_mut()
+                    .for_each(|word| *word = !*word);
 
-            let (lower, upper) = scratch.stack.split_at_mut(top);
+                continue;
+            }
+            Step::Combine(operation) => {
+                // An operation after two buffers combines the top one into the one below it
+                top -= 1;
 
-            apply(step, &mut lower[top - 1], &upper[0]);
+                let (lower, upper) = scratch.stack.split_at_mut(top);
 
-            continue;
+                apply(operation, &mut lower[top - 1], &upper[0]);
+
+                continue;
+            }
         };
 
         let source = words_of(cached, &words);
 
         // An operation right after a cached filter combines its words straight into the buffer
         // below, without copying them into a buffer of their own first
-        if let Some(&operation) = steps.next_if(|step| top > 0 && !matches!(step, Step::Take(_))) {
+        if let Some(&Step::Combine(operation)) =
+            steps.next_if(|step| top > 0 && matches!(step, Step::Combine(_)))
+        {
             apply(operation, &mut scratch.stack[top - 1], source);
 
             continue;
@@ -667,21 +747,27 @@ fn words_of<'s>(cached: &'s CachedFilter, words: &Range<usize>) -> &'s [u64] {
 
 /// Combine the words of `right` into `left` with an operation, one loop per operation, which the
 /// compiler turns into operations on many words at once. A word that `right` lacks counts as no
-/// bit set.
-fn apply(operation: Step<'_>, left: &mut [u64], right: &[u64]) {
+/// bit set, so every bit of it is set once inverted.
+fn apply(operation: Operation, left: &mut [u64], right: &[u64]) {
     let pairs = left.iter_mut().zip(right);
 
     match operation {
-        Step::And => {
+        Operation::And => {
             pairs.for_each(|(left, right)| *left &= right);
 
             let lacking = right.len().min(left.len());
 
             left[lacking..].fill(0);
         }
-        Step::Or => pairs.for_each(|(left, right)| *left |= right),
-        Step::AndNot => pairs.for_each(|(left, right)| *left &= !right),
-        Step::Take(_) => {}
+        Operation::Or => pairs.for_each(|(left, right)| *left |= right),
+        Operation::OrNot => {
+            pairs.for_each(|(left, right)| *left |= !right);
+
+            let lacking = right.len().min(left.len());
+
+            left[lacking..].fill(u64::MAX);
+        }
+        Operation::AndNot => pairs.for_each(|(left, right)| *left &= !right),
     }
 }
 
@@ -1008,7 +1094,7 @@ mod tests {
     }
 
     #[test]
-    fn test_and_not_matches_cache_filter_with_the_first_filter_only() {
+    fn test_and_with_a_negated_filter() {
         let supercluster = load_spread_points(500);
         let (third, northern) = (
             supercluster.cache_filter(every_third),
@@ -1016,7 +1102,65 @@ mod tests {
         );
         let selected = supercluster.cache_filter(|point| every_third(point) && !north(point));
 
-        assert_same_results(&supercluster, &third.and_not(&northern), &selected);
+        assert_same_results(&supercluster, &third.and(not(&northern)), &selected);
+    }
+
+    #[test]
+    fn test_not_of_a_cached_filter() {
+        // 500 points, so the last word has bits past the last point, which `not` must not count
+        let supercluster = load_spread_points(500);
+        let third = supercluster.cache_filter(every_third);
+        let selected = supercluster.cache_filter(|point| !every_third(point));
+
+        assert_same_results(&supercluster, &not(&third), &selected);
+        assert_eq!(not(&third).cache().count(), 500 - third.count());
+    }
+
+    #[test]
+    fn test_not_of_a_negated_filter() {
+        let supercluster = load_spread_points(500);
+        let third = supercluster.cache_filter(every_third);
+
+        assert_same_results(&supercluster, &not(not(&third)), &third);
+    }
+
+    #[test]
+    fn test_or_with_negated_filters() {
+        let supercluster = load_spread_points(500);
+        let (third, northern) = (
+            supercluster.cache_filter(every_third),
+            supercluster.cache_filter(north),
+        );
+        let selected = supercluster.cache_filter(|point| !every_third(point) || !north(point));
+
+        assert_same_results(&supercluster, &not(&third).or(not(&northern)), &selected);
+    }
+
+    #[test]
+    fn test_and_with_negated_filters() {
+        let supercluster = load_spread_points(500);
+        let (third, northern) = (
+            supercluster.cache_filter(every_third),
+            supercluster.cache_filter(north),
+        );
+        let selected = supercluster.cache_filter(|point| !every_third(point) && !north(point));
+
+        assert_same_results(&supercluster, &not(&third).and(not(&northern)), &selected);
+    }
+
+    #[test]
+    fn test_not_of_a_combined_filter() {
+        let supercluster = load_spread_points(500);
+        let (third, northern, eastern) = (
+            supercluster.cache_filter(every_third),
+            supercluster.cache_filter(north),
+            supercluster.cache_filter(east),
+        );
+        let combined = eastern.and(not(third.or(&northern)));
+        let selected =
+            supercluster.cache_filter(|point| east(point) && !(every_third(point) || north(point)));
+
+        assert_same_results(&supercluster, &combined, &selected);
     }
 
     #[test]
@@ -1044,7 +1188,7 @@ mod tests {
             supercluster.cache_filter(north),
             supercluster.cache_filter(east),
         );
-        let combined = third.and(northern.and_not(&eastern));
+        let combined = third.and(northern.and(not(&eastern)));
         let selected =
             supercluster.cache_filter(|point| every_third(point) && north(point) && !east(point));
 
@@ -1205,10 +1349,23 @@ mod tests {
         assert_eq!(
             format!(
                 "{:?}",
-                large_cached_filter.and_not(&small_cached_filter).cache()
+                large_cached_filter.and(not(&small_cached_filter)).cache()
             ),
             "CachedFilter { passing: 490, .. }"
         );
+
+        // Inverted, the words it lacks have every bit set, as when `not` inverts them on its own
+        let none = large.cache_filter(|_| false);
+
+        for combined in [
+            none.or(not(&small_cached_filter)),
+            none.or(not(&small_cached_filter).and(&large_cached_filter)),
+        ] {
+            assert_eq!(
+                format!("{:?}", combined.cache()),
+                "CachedFilter { passing: 490, .. }"
+            );
+        }
 
         // Computing does not panic, and the result belongs to no supercluster, so every query
         // rejects it, as it rejects the combined filter itself
@@ -1242,5 +1399,42 @@ mod tests {
             .tile(0, 0, 0)
             .items
             .is_empty());
+    }
+
+    #[test]
+    fn test_not_without_points() {
+        let supercluster = load_spread_points(0);
+        let cached_filter = supercluster.cache_filter(|_| false);
+        let negated = not(&cached_filter);
+
+        assert_eq!(
+            format!("{:?}", negated.cache()),
+            "CachedFilter { passing: 0, .. }"
+        );
+        assert!(supercluster
+            .with_filter(&negated)
+            .unwrap()
+            .tile(0, 0, 0)
+            .items
+            .is_empty());
+    }
+
+    #[test]
+    fn test_not_with_one_point() {
+        let supercluster = load_spread_points(1);
+        let (all, none) = (
+            supercluster.cache_filter(|_| true),
+            supercluster.cache_filter(|_| false),
+        );
+
+        // The point fails `not(&all)`, and passes `not(&none)` on its own
+        assert_eq!(not(&all).cache().count(), 0);
+        assert!(supercluster
+            .with_filter(not(&all))
+            .unwrap()
+            .tile(0, 0, 0)
+            .items
+            .is_empty());
+        assert_same_results(&supercluster, &not(&none), &all);
     }
 }

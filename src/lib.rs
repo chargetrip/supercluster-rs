@@ -53,7 +53,7 @@ pub use builder::*;
 pub use error::*;
 #[cfg(feature = "geojson")]
 pub use feature::*;
-pub use filter::{AsFilter, CachedFilter, CombinedFilter, Filter};
+pub use filter::{not, AsFilter, CachedFilter, CombinedFilter, Filter};
 pub use range::*;
 pub use supercluster::*;
 pub use tile::*;

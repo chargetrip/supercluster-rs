@@ -223,10 +223,10 @@ fn main() -> Result<(), supercluster::Error> {
 
 ### Filter with cached filters
 
-Make one `CachedFilter` per condition with `cache_filter`. On each request, combine them with `and`, `or` and `and_not`, and pass the result to `with_filter`.
+Make one `CachedFilter` per condition with `cache_filter`. On each request, combine them with their `and` and `or` methods and the `not` function, and pass the result to `with_filter`.
 
 ```rust
-use supercluster::{Item, Options, Supercluster};
+use supercluster::{not, Item, Options, Supercluster};
 
 struct Station {
     lng: f64,
@@ -256,6 +256,11 @@ fn main() -> Result<(), supercluster::Error> {
     // One station is fast and available, so the cluster becomes that station
     assert!(matches!(items[0].item(), Item::Point { index: 0, .. }));
     assert_eq!(items[0].count(), 1);
+
+    // `not` keeps the stations that fail a filter: one station is fast and not available
+    let items = supercluster.with_filter(fast.and(not(&available)))?.tile(0, 0, 0).items;
+
+    assert!(matches!(items[0].item(), Item::Point { index: 1, .. }));
 
     Ok(())
 }
@@ -584,7 +589,7 @@ The `tracing` feature reports a summary per load at the `debug` level, with fiel
 
 ### New in version 4
 
-`with_filter` returns a view whose `tile` and `cluster_expansion_zoom` keep only the points that pass a filter. `filter` runs a closure on each query, `cache_filter` runs one once for many tiles, and cached filters combine with `and`, `or` and `and_not`. `with_cluster_max_zoom` lowers the zoom level to cluster on for a single request, and `cluster` finds a cluster by its ID. See [Filter what a tile shows](#filter-what-a-tile-shows) and [Lower the maximum zoom level for one request](#lower-the-maximum-zoom-level-for-one-request).
+`with_filter` returns a view whose `tile` and `cluster_expansion_zoom` keep only the points that pass a filter. `filter` runs a closure on each query, `cache_filter` runs one once for many tiles, and cached filters combine with their `and` and `or` methods and the `not` function. `with_cluster_max_zoom` lowers the zoom level to cluster on for a single request, and `cluster` finds a cluster by its ID. See [Filter what a tile shows](#filter-what-a-tile-shows) and [Lower the maximum zoom level for one request](#lower-the-maximum-zoom-level-for-one-request).
 
 ## Safety
 
