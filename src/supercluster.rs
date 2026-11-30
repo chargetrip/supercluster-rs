@@ -40,7 +40,8 @@ use crate::{
 pub const MAX_ZOOM_LIMIT: u8 = 30;
 
 /// The highest number of points a supercluster holds. A KD-tree refers to a point or a cluster with
-/// a `u32`, and there are fewer clusters than points, so twice this number still fits.
+/// a `u32`, numbered from 0, points first. There are no more clusters than points, so there are at
+/// most 2^32 points and clusters together, and every number fits.
 pub const MAX_POINTS: usize = 1 << 31;
 
 /// What a handle of a KD-tree refers to. The clusters come after the points, so a handle below the
@@ -388,8 +389,8 @@ pub struct Supercluster<P> {
     options: Options,
 
     /// The points, in leaf order: the points of every cluster are next to each other, and so are
-    /// the points of the clusters in it. The points that no cluster holds follow, then the points
-    /// that were left out of the clustering.
+    /// the points of the clusters in it. The points that no cluster holds sit between the
+    /// clusters, and the points that were left out of the clustering come last.
     points: Vec<P>,
 
     /// The index of every point in the list that was loaded, in the order of `points`.
@@ -756,8 +757,9 @@ impl<P> Supercluster<P> {
     }
 
     /// Get the points that were loaded, in leaf order: the points of every cluster are next to
-    /// each other. The points that no cluster holds follow, then the points that were left out of
-    /// the clustering. `Item::Point` has the index of a point in the list that was loaded.
+    /// each other. The points that no cluster holds sit between the clusters, and the points that
+    /// were left out of the clustering come last. `Item::Point` has the index of a point in the
+    /// list that was loaded.
     #[must_use]
     pub fn points(&self) -> &[P] {
         &self.points
@@ -774,11 +776,15 @@ impl<P> Supercluster<P> {
     /// use supercluster::{Item, Supercluster, Options};
     ///
     /// let points = vec![[10.0, 50.0], [12.0, 50.0]];
-    /// let supercluster =
-    ///     Supercluster::load(Options::default(), points, |point| Some(*point))?;
+    /// let options = Options::builder().max_zoom(16).build()?;
+    /// let supercluster = Supercluster::load(options, points, |point| Some(*point))?;
+    /// let world = [-180.0, -90.0, 180.0, 90.0];
     ///
-    /// // The two points form a cluster on zoom level 1, unless the view stops clustering at 0
-    /// let items = supercluster.with_cluster_max_zoom(0).clusters([-180.0, -90.0, 180.0, 90.0], 1);
+    /// // The options cluster up to zoom level 16, so the two points form a cluster on 1
+    /// assert!(matches!(supercluster.clusters(world, 1)[0], Item::Cluster(_)));
+    ///
+    /// // A view that clusters up to 0 instead returns the points on 1
+    /// let items = supercluster.with_cluster_max_zoom(0).clusters(world, 1);
     ///
     /// assert!(items.iter().all(|item| matches!(item, Item::Point { .. })));
     /// # Ok::<(), supercluster::Error>(())

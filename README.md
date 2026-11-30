@@ -380,11 +380,11 @@ use supercluster::{Item, Options, Supercluster};
 
 fn main() -> Result<(), supercluster::Error> {
     let points = vec![[4.9, 52.37], [4.9001, 52.37]];
-    let supercluster =
-        Supercluster::load(Options::default(), points, |point| Some(*point))?;
+    let options = Options::builder().max_zoom(16).build()?;
+    let supercluster = Supercluster::load(options, points, |point| Some(*point))?;
     let world = [-180.0, -90.0, 180.0, 90.0];
 
-    // The two close points form a cluster on zoom level 13
+    // The options cluster up to zoom level 16, so the two close points form a cluster on 13
     assert!(matches!(supercluster.clusters(world, 13)[0], Item::Cluster(_)));
 
     // Cluster up to zoom level 12 instead of 16. The value is kept between min_zoom and max_zoom

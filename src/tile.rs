@@ -317,6 +317,7 @@ impl<P> Supercluster<P> {
     /// assert_eq!(items[0].center(), None);
     /// # Ok::<(), supercluster::Error>(())
     /// ```
+    #[must_use]
     pub fn filter<F>(&self, filter: F) -> Filter<'_, P, F>
     where
         F: Fn(&P) -> bool,
@@ -884,6 +885,23 @@ mod tests {
         assert_eq!(
             summarize(std::slice::from_ref(&copy)),
             summarize(&items[..1])
+        );
+    }
+
+    #[test]
+    fn test_clone_of_a_filtered_view_with_a_filter() {
+        let supercluster = load(&[(10.0, 50.0, true), (12.0, 50.0, false)]);
+        let wanted = String::from("kept");
+
+        // The closure owns a `String`, which the filter and the view clone
+        let view = supercluster
+            .with_filter(supercluster.filter(move |point| point.keep && wanted == "kept"))
+            .unwrap();
+        let clone = view.clone();
+
+        assert_eq!(
+            summarize(&clone.tile(0, 0, 0).items),
+            summarize(&view.tile(0, 0, 0).items)
         );
     }
 

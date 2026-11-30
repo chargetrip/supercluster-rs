@@ -154,17 +154,19 @@ impl CachedFilter {
     /// assert_eq!(items[0].count(), 1);
     /// # Ok::<(), supercluster::Error>(())
     /// ```
+    #[must_use]
     pub fn and<'s>(&'s self, other: impl Into<CombinedFilter<'s>>) -> CombinedFilter<'s> {
         CombinedFilter::from(self).and(other)
     }
 
     /// Combine the points that pass this cached filter, `other` or both, like `and`.
+    #[must_use]
     pub fn or<'s>(&'s self, other: impl Into<CombinedFilter<'s>>) -> CombinedFilter<'s> {
         CombinedFilter::from(self).or(other)
     }
 
-    /// Get the number of points of the supercluster that pass, which it counts once, when it is
-    /// made.
+    /// Get the number of clustered points that pass, which it counts once, when it is made. The
+    /// points that were left out of the clustering never count.
     ///
     /// # Examples
     ///
@@ -501,6 +503,17 @@ impl<P, F: Fn(&P) -> bool> Filter<'_, P, F> {
             points.len(),
             Some(supercluster.positions()),
         )
+    }
+}
+
+// Written by hand, because a derive would also require the point type to be `Clone`, and a filter
+// only holds a reference to the supercluster.
+impl<P, F: Clone> Clone for Filter<'_, P, F> {
+    fn clone(&self) -> Self {
+        Filter {
+            supercluster: self.supercluster,
+            filter: self.filter.clone(),
+        }
     }
 }
 
