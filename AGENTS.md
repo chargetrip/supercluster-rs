@@ -53,8 +53,10 @@ it in `required-features` in `Cargo.toml`.
 - Make a per-request setting a method that returns a view, like `with_cluster_max_zoom` and
   `with_filter`. The view then has the same queries, so no query needs a `_with` or `_filtered`
   variant.
-- Keep `rust-version` in `Cargo.toml` equal to the toolchain in `rust-toolchain.toml` and in the two
-  CI workflows, and use no newer language or library feature.
+- Keep `rust-version` in `Cargo.toml` equal to the toolchain in `rust-toolchain.toml` and in the
+  test workflow, and use no newer language or library feature. Everything that checks the crate
+  itself, from building to testing, runs on that toolchain. Tooling around the crate, such as
+  release automation, may use a newer Rust.
 - Do not edit `version` or `CHANGELOG.md`. The release tooling writes both.
 - A breaking change gets an entry in the upgrade guide of the README.
 

@@ -42,7 +42,9 @@ jobs:
         toolchain: 1.88.0
         components: clippy, rustfmt
     - name: Install tarpaulin
-      run: cargo install --locked cargo-tarpaulin
+      uses: taiki-e/install-action@v2
+      with:
+        tool: cargo-tarpaulin
     - name: Run build
       run: cargo build --locked
     - name: Run clippy

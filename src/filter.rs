@@ -385,7 +385,8 @@ impl<'s> CombinedFilter<'s> {
 
 /// Keep the points that do not pass `filter`: a cached filter, behind a reference, an `Arc` or a
 /// `Box`, or a combined filter, by value or by reference. Like `and` and `or`, it runs nothing, and
-/// a query evaluates it on the points of its tile only.
+/// a query evaluates it on the points of its tile only. To reuse a negated filter on zoomed-out
+/// tiles, cache it with `not(&cached).cache()`, which a query reads in constant time.
 ///
 /// # Examples
 ///
@@ -440,8 +441,10 @@ impl Debug for CombinedFilter<'_> {
 /// the most points, costs the most. `cache` runs the closure once on every point instead, for many
 /// queries to reuse.
 ///
-/// It borrows the supercluster that made it, whose points `cache` reads. A query runs the closure
-/// on its own points, so it works with every supercluster of the same type of points. See
+/// It borrows the supercluster that made it, whose points `cache` reads, so it cannot outlive that
+/// supercluster, and it is `Send` only when the points are `Sync`. A query runs the closure on its
+/// own points, so it works with every supercluster of the same type of points. To keep a condition
+/// across superclusters, keep the closure and make a filter per request. See
 /// `Supercluster::filter` for an example.
 pub struct Filter<'a, P, F> {
     /// The supercluster that made the filter.
@@ -469,6 +472,9 @@ impl<P, F: Fn(&P) -> bool> Filter<'_, P, F> {
     /// The scan does not branch on what the closure returns, so it runs as fast as the closure
     /// allows. It then sums the positions of the points that pass, so a tile finds the center of
     /// the points left in a cluster without reading them.
+    ///
+    /// The closure is `Fn`, so a closure that keeps state, such as a count, holds it in a `Cell` or
+    /// an atomic.
     ///
     /// # Examples
     ///
