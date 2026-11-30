@@ -119,9 +119,9 @@ are the reference.
 
 ## Error handling
 
-- `Error` is the only public error. It is `#[non_exhaustive]`, derives `thiserror::Error` and has
-  a variant only for a failure a caller can see. Build a message from the constant it describes
-  (`MAX_ZOOM_LIMIT`).
+- `Error` is the only public error. It is `#[non_exhaustive]`, implements `Display` and
+  `std::error::Error` by hand, and has a variant only for a failure a caller can see. Build a
+  message from the constant it describes (`MAX_ZOOM_LIMIT`).
 - Validate input where it enters and return an error: the options in `OptionsBuilder::build`, which
   serde also runs, the points in `load`, a supercluster that serde reads, and the filters a query
   gets. Never panic on options or data a caller passes. Points with missing or non-finite

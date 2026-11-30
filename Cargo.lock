@@ -639,7 +639,6 @@ dependencies = [
  "serde",
  "serde_json",
  "supercluster 3.0.8",
- "thiserror",
  "tracing",
  "tracing-subscriber",
 ]
