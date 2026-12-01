@@ -150,7 +150,7 @@ A filtered tile keeps only the points that pass a filter, such as the ones that 
 - A cluster with one point left becomes that point.
 - A cluster with more points left moves to the center of those points.
 
-Pass the filter to `with_filter`. It returns a `FilteredView`, whose `tile` and `cluster_expansion_zoom` work on the points that pass. In a filtered tile, `count()`, `leaves()`, `center()` and `expansion_zoom()` cover only the points that pass. `item()` describes the whole cluster, or the point when one is left.
+Pass the filter to `with_filter`. It returns a `FilteredView`, whose `tile`, `clusters` and `cluster_expansion_zoom` work on the points that pass. In their items, `count()`, `leaves()`, `center()` and `expansion_zoom()` cover only the points that pass. `item()` describes the whole cluster, or the point when one is left.
 
 ### Choose how to filter
 
@@ -319,7 +319,7 @@ fn main() -> Result<(), supercluster::Error> {
 
 ### Load and return GeoJSON
 
-With the `geojson` feature, load GeoJSON features with `load_features`, and convert the results back into GeoJSON. The features of a tile hold the position in the tile, and `item.to_feature()` and `cluster.to_feature()` hold the coordinates. In a filtered tile, the `point_count` of a cluster counts only the points that pass.
+With the `geojson` feature, load GeoJSON features with `load_features`, and convert the results back into GeoJSON. The features of a tile hold the position in the tile, and the ones of `clusters`, `item.to_feature()` and `cluster.to_feature()` hold the coordinates. In a filtered tile or bounding box, the `point_count` of a cluster counts only the points that pass.
 
 ```rust,ignore
 use geojson::{Feature, Geometry};
@@ -385,14 +385,14 @@ fn main() -> Result<(), supercluster::Error> {
     let world = [-180.0, -90.0, 180.0, 90.0];
 
     // The options cluster up to zoom level 16, so the two close points form a cluster on 13
-    assert!(matches!(supercluster.clusters(world, 13)[0], Item::Cluster(_)));
+    assert!(matches!(supercluster.clusters(world, 13)[0].item(), Item::Cluster(_)));
 
     // Cluster up to zoom level 12 instead of 16. The value is kept between min_zoom and max_zoom
     let view = supercluster.with_cluster_max_zoom(12);
 
     // Above zoom level 12, the view returns the points. It also has tile, cluster_expansion_zoom
     // and with_filter
-    assert!(view.clusters(world, 13).iter().all(|item| matches!(item, Item::Point { .. })));
+    assert!(view.clusters(world, 13).iter().all(|bbox_item| matches!(bbox_item.item(), Item::Point { .. })));
 
     Ok(())
 }
@@ -435,7 +435,7 @@ let options = Options::default();
 
 A `DataRange` for the `Cartesian` coordinate system has no `offset` and `scale` fields, and no public `normalize` and `denormalize` anymore. A `match` on `CoordinateSystem` needs a `_` arm.
 
-Each axis of a `DataRange` now starts at its own minimum instead of the lower of the two, so the clusters and their positions change for a range whose `min_x` and `min_y` differ.
+Each axis of a `DataRange` now starts at its own minimum instead of the lower of the two, so the clusters and their positions change for a range whose `min_x` and `min_y` differ, and a range must be wider or taller than a single value.
 
 ```rust,ignore
 // Version 3
@@ -487,6 +487,7 @@ let leaves: Vec<_> = supercluster.leaves(cluster_id)?.iter().skip(offset).take(l
 let zoom: u8 = supercluster.cluster_expansion_zoom(cluster_id)?;
 ```
 
+- `clusters` returns `BboxItem`s, which hold the cluster or point in `item()` and have the methods of a `TileItem` except `x()` and `y()`. With the `geojson` feature, `to_feature` gives the coordinates of a `BboxItem` as its geometry, where a `TileItem` gives its position in the tile.
 - `clusters` and `tile` return no `Result`. A tile with nothing in it has no items, where version 3 gave the `TileNotFound` error.
 - `tile` takes whole numbers (`u32`) for the tile coordinates instead of `f64`.
 - `tile` and `clusters` return their items in another order than version 3. Neither version sets the order, so sort the items if you need one.
@@ -498,7 +499,7 @@ let zoom: u8 = supercluster.cluster_expansion_zoom(cluster_id)?;
 
 ### Typed results and GeoJSON
 
-The queries return `Item`s and a `Tile`. Match on them, or convert them into GeoJSON with the `geojson` feature. The geometry of a tile feature holds the position in the tile, as in version 3. The `id` of a cluster feature is a number, the same as its `cluster_id` property, where version 3 wrote it as a string.
+`clusters` returns `BboxItem`s, `tile` a `Tile` of `TileItem`s, and `children` `Item`s. Match on the `Item` of each, or convert them into GeoJSON with the `geojson` feature. The geometry of a tile feature holds the position in the tile, as in version 3. The `id` of a cluster feature is a number, the same as its `cluster_id` property, where version 3 wrote it as a string.
 
 ```rust,ignore
 // Version 3
@@ -591,7 +592,7 @@ The `tracing` feature reports a summary per load at the `debug` level, with fiel
 
 ### New in version 4
 
-`with_filter` returns a view whose `tile` and `cluster_expansion_zoom` keep only the points that pass a filter. `filter` runs a closure on each query, and its `cache` runs it once for many tiles. Cached filters combine with their `and` and `or` methods and the `not` function. `with_cluster_max_zoom` lowers the zoom level to cluster on for a single request, and `cluster` finds a cluster by its ID. See [Filter what a tile shows](#filter-what-a-tile-shows) and [Lower the maximum zoom level for one request](#lower-the-maximum-zoom-level-for-one-request).
+`with_filter` returns a view whose `tile`, `clusters` and `cluster_expansion_zoom` keep only the points that pass a filter. `filter` runs a closure on each query, and its `cache` runs it once for many queries. Cached filters combine with their `and` and `or` methods and the `not` function. `with_cluster_max_zoom` lowers the zoom level to cluster on for a single request, and `cluster` finds a cluster by its ID. See [Filter what a tile shows](#filter-what-a-tile-shows) and [Lower the maximum zoom level for one request](#lower-the-maximum-zoom-level-for-one-request).
 
 ## Safety
 

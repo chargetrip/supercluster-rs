@@ -1,16 +1,17 @@
 //! # Tile module
 //!
-//! Contains the items of a tile, the queries that build a tile, and the view whose queries keep
-//! only the points that pass a filter. A tile without a filter is a tile where every point passes.
+//! Contains the items of a tile and of a bounding box, the queries that build them, and the view
+//! whose queries keep only the points that pass a filter. A query without a filter is a query
+//! where every point passes.
 //!
-//! With a filter, a cluster stays in the tile when at least one of its points passes. When some of its points fail, the cluster
-//! moves to the exact center of the points that pass, and a cluster with a single point left
-//! becomes that point. The coordinates come from the supercluster, which got them when the points
-//! were loaded.
+//! With a filter, a cluster stays in the tile or bounding box when at least one of its points
+//! passes and their center is in it. When some of its points fail, the cluster moves to the exact
+//! center of the points that pass, and a cluster with a single point left becomes that point. The
+//! coordinates come from the supercluster, which got them when the points were loaded.
 //!
-//! The filter is a `Filter`, whose closure runs on the points of the tile, a `CachedFilter`, which
-//! ran a closure on every point once, or a combined filter of cached filters that the query
-//! evaluates on the points of the tile.
+//! The filter is a `Filter`, whose closure runs on the points of the query, a `CachedFilter`,
+//! which ran a closure on every point once, or a combined filter of cached filters that the query
+//! evaluates on the points it reads.
 
 use std::{
     fmt::{self, Debug, Formatter},
@@ -21,7 +22,7 @@ use std::{
 use crate::{
     filter::{Matches, Scratch},
     sums::Positions,
-    supercluster::{tiles_per_axis, Bounds, TileItems},
+    supercluster::{tiles_per_axis, Bounds, Placement},
     AsFilter, ClusterId, Error, Filter, Item, Supercluster, View,
 };
 
@@ -71,24 +72,19 @@ impl<P> Clone for Tile<'_, P> {
     }
 }
 
-/// An item of a tile: a cluster or a point, with its position in the tile. In a filtered tile, it
-/// has at least one point that passes the filter.
+/// An item of a bounding box, which `clusters` returns: a cluster or a point that is not part of a
+/// cluster on the queried zoom level. In a filtered query, it has at least one point that passes
+/// the filter, and its count, center, points and expansion zoom cover only the points that pass.
 #[non_exhaustive]
-pub struct TileItem<'a, P> {
-    /// Horizontal position in the tile, in extent units from the left edge.
-    x: i32,
-
-    /// Vertical position in the tile, in extent units from the top edge.
-    y: i32,
-
-    /// The number of points of the item, or in a filtered tile, the ones that pass the filter.
+pub struct BboxItem<'a, P> {
+    /// The number of points of the item, or in a filtered query, the ones that pass the filter.
     count: u32,
 
-    /// The supercluster of the tile.
+    /// The supercluster of the query.
     supercluster: &'a Supercluster<P>,
 
-    /// The highest zoom level that the view that built the tile clusters on, which the expansion
-    /// zoom is capped by.
+    /// The highest zoom level that the view of the query clusters on, which the expansion zoom is
+    /// capped by.
     cluster_max_zoom: u8,
 
     /// The handle of the item in the KD-trees, which tells which cluster or point it is and where
@@ -99,31 +95,15 @@ pub struct TileItem<'a, P> {
     matches: Matches<'a>,
 
     /// Where the item is, normalized to the [0..1] range the KD-trees use, which only a call to
-    /// `center` converts, for a cluster. The tile found it to place the item, so `center` does not
+    /// `center` converts, for a cluster. The query found it to place the item, so `center` does not
     /// find the center of the points that pass of a cluster again.
     position: [f64; 2],
 }
 
-impl<'a, P> TileItem<'a, P> {
-    /// Get the horizontal position in the tile, in extent units from the left edge. An item in the
-    /// buffer around the tile can be negative or above the extent. In a filtered tile, a cluster
-    /// with points that fail the filter is placed at the center of the points that pass.
-    #[must_use]
-    pub fn x(&self) -> i32 {
-        self.x
-    }
-
-    /// Get the vertical position in the tile, in extent units from the top edge. An item in the
-    /// buffer around the tile can be negative or above the extent. In a filtered tile, a cluster
-    /// with points that fail the filter is placed at the center of the points that pass.
-    #[must_use]
-    pub fn y(&self) -> i32 {
-        self.y
-    }
-
-    /// Get the cluster, as the supercluster has it, or the point. In a filtered tile, a cluster
-    /// with one point left is that point, and the `total_count` of a cluster counts all of
-    /// its points, where `count` counts the ones that pass the filter.
+impl<'a, P> BboxItem<'a, P> {
+    /// Get the cluster, as the supercluster has it, or the point. In a filtered query, a cluster
+    /// with one point left is that point, and the `total_count` of a cluster counts all of its
+    /// points, where `count` counts the ones that pass the filter.
     ///
     /// It is looked up from the supercluster on each call, so an item holds only a handle to it.
     #[must_use]
@@ -131,7 +111,7 @@ impl<'a, P> TileItem<'a, P> {
         self.supercluster.item_of(self.handle)
     }
 
-    /// Get the number of points of the item: of the cluster, or 1 for a point. In a filtered tile,
+    /// Get the number of points of the item: of the cluster, or 1 for a point. In a filtered query,
     /// it counts only the points that pass the filter.
     #[must_use]
     pub fn count(&self) -> u32 {
@@ -141,31 +121,32 @@ impl<'a, P> TileItem<'a, P> {
     /// Get the center of a cluster, in the coordinate system of the supercluster: the longitude
     /// and latitude for `LngLat`.
     ///
-    /// In a filtered tile, a cluster with points that fail the filter is at the center of the
+    /// In a filtered query, a cluster with points that fail the filter is at the center of the
     /// points that pass. `Cluster::center` of `item()` still gives the center of all of its
     /// points.
     ///
     /// Returns `None` for a point, which has no center. Read its coordinates from `item()`. In a
-    /// filtered tile, a cluster with one point left is that point.
+    /// filtered query, a cluster with one point left is that point.
     ///
-    /// Unlike `x` and `y`, the center is not on the grid of the tile, so a copy of an item across
-    /// the antimeridian has the same center. It is computed on each call, so a query that does
-    /// not need it does not pay for it.
+    /// It is computed on each call, so a query that does not need it does not pay for it.
     #[must_use]
     pub fn center(&self) -> Option<[f64; 2]> {
         match self.item() {
-            Item::Cluster(_) => Some(
-                self.supercluster
-                    .options()
-                    .coordinate_system
-                    .denormalize(self.position),
-            ),
+            Item::Cluster(_) => Some(self.coordinates()),
             Item::Point { .. } => None,
         }
     }
 
+    /// Get where the item is, in the coordinate system of the supercluster.
+    pub(crate) fn coordinates(&self) -> [f64; 2] {
+        self.supercluster
+            .options()
+            .coordinate_system
+            .denormalize(self.position)
+    }
+
     /// Iterate over the points of the item: the points of the cluster, in the order
-    /// `Supercluster::leaves` returns them, or the point itself. In a filtered tile, only the
+    /// `Supercluster::leaves` returns them, or the point itself. In a filtered query, only the
     /// points that pass the filter. The first point is `leaves().next()`.
     pub fn leaves(&self) -> impl Iterator<Item = &'a P> + '_ {
         let points = self.supercluster.points();
@@ -176,10 +157,10 @@ impl<'a, P> TileItem<'a, P> {
     }
 
     /// Determine the zoom level at which the cluster expands, up to the highest zoom level of the
-    /// view that built the tile, like `cluster_expansion_zoom`. In a filtered tile, it counts only
-    /// the points that pass the filter, like `FilteredView::cluster_expansion_zoom` with the same
-    /// filter, and it reuses what the query found while the tile was built, so it does not run a
-    /// closure or combine cached filters again.
+    /// view of the query, like `cluster_expansion_zoom`. In a filtered query, it counts only the
+    /// points that pass the filter, like `FilteredView::cluster_expansion_zoom` with the same
+    /// filter, and it reuses what the query found, so it does not run a closure or combine cached
+    /// filters again.
     ///
     /// Returns `None` for a point.
     ///
@@ -192,10 +173,10 @@ impl<'a, P> TileItem<'a, P> {
     /// let supercluster = Supercluster::load(Options::default(), points, |point| {
     ///     Some(*point)
     /// })?;
-    /// let tile = supercluster.tile(0, 0, 0);
+    /// let items = supercluster.clusters([-180.0, -90.0, 180.0, 90.0], 0);
     ///
     /// // The two points form a cluster, which splits on a zoom level a map can zoom in to
-    /// assert!(tile.items[0].expansion_zoom().is_some());
+    /// assert!(items[0].expansion_zoom().is_some());
     /// # Ok::<(), supercluster::Error>(())
     /// ```
     #[must_use]
@@ -238,17 +219,145 @@ impl<'a, P> TileItem<'a, P> {
 
 // Written by hand, because a derive would also require the point type to be `Clone`, and an item
 // only holds references to points.
-impl<P> Clone for TileItem<'_, P> {
+impl<P> Clone for BboxItem<'_, P> {
     fn clone(&self) -> Self {
-        TileItem {
-            x: self.x,
-            y: self.y,
+        BboxItem {
             count: self.count,
             supercluster: self.supercluster,
             cluster_max_zoom: self.cluster_max_zoom,
             handle: self.handle,
             matches: self.matches.clone(),
             position: self.position,
+        }
+    }
+}
+
+// Written by hand, because a derive would print the whole supercluster.
+impl<P: Debug> Debug for BboxItem<'_, P> {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("BboxItem")
+            .field("center", &self.center())
+            .field("item", &self.item())
+            .field("count", &self.count)
+            .field("expansion_zoom", &self.expansion_zoom())
+            .finish_non_exhaustive()
+    }
+}
+
+// Written by hand, because a derive would compare the whole supercluster. Items are equal with the
+// same cluster or point and the same points that pass, counted first, which is cheaper, and read
+// one by one only when the items do not keep the same points of the same supercluster. The points
+// that pass decide the center. Clusters also need to expand on the same zoom level, which only
+// needs finding when the views of the queries cluster up to other zoom levels.
+impl<P: PartialEq> PartialEq for BboxItem<'_, P> {
+    fn eq(&self, other: &Self) -> bool {
+        self.item() == other.item()
+            && self.count == other.count
+            && (self.cluster_max_zoom == other.cluster_max_zoom
+                || self.expansion_zoom() == other.expansion_zoom())
+            && (self.keeps_the_same_points(other) || self.leaves().eq(other.leaves()))
+    }
+}
+
+/// An item of a tile: a cluster or a point, with its position in the tile. It has the methods of
+/// `BboxItem`, and in a filtered tile, it has at least one point that passes the filter. Its
+/// `to_feature` gives the position in the tile as the geometry, where the one of `BboxItem` gives
+/// the coordinates.
+///
+/// Two items are equal at the same position in the tile, with the same cluster or point and the
+/// same points that pass.
+#[derive(PartialEq)]
+#[non_exhaustive]
+pub struct TileItem<'a, P> {
+    /// Horizontal position in the tile, in extent units from the left edge.
+    x: i32,
+
+    /// Vertical position in the tile, in extent units from the top edge.
+    y: i32,
+
+    /// The cluster or point, with the points of it that pass.
+    bbox_item: BboxItem<'a, P>,
+}
+
+impl<'a, P> TileItem<'a, P> {
+    /// Get the horizontal position in the tile, in extent units from the left edge. An item in the
+    /// buffer around the tile can be negative or above the extent. In a filtered tile, a cluster
+    /// with points that fail the filter is placed at the center of the points that pass.
+    #[must_use]
+    pub fn x(&self) -> i32 {
+        self.x
+    }
+
+    /// Get the vertical position in the tile, in extent units from the top edge. An item in the
+    /// buffer around the tile can be negative or above the extent. In a filtered tile, a cluster
+    /// with points that fail the filter is placed at the center of the points that pass.
+    #[must_use]
+    pub fn y(&self) -> i32 {
+        self.y
+    }
+
+    /// Get the cluster or the point, like `BboxItem::item`.
+    #[must_use]
+    pub fn item(&self) -> Item<'a, P> {
+        self.bbox_item.item()
+    }
+
+    /// Get the number of points of the item, like `BboxItem::count`. In a filtered tile, it counts
+    /// only the points that pass the filter.
+    #[must_use]
+    pub fn count(&self) -> u32 {
+        self.bbox_item.count()
+    }
+
+    /// Get the center of a cluster, like `BboxItem::center`, or `None` for a point. In a filtered
+    /// tile, it is the center of the points that pass.
+    ///
+    /// Unlike `x` and `y`, the center is not on the grid of the tile, so a copy of an item across
+    /// the antimeridian has the same center.
+    #[must_use]
+    pub fn center(&self) -> Option<[f64; 2]> {
+        self.bbox_item.center()
+    }
+
+    /// Iterate over the points of the item, like `BboxItem::leaves`. In a filtered tile, only the
+    /// points that pass the filter.
+    pub fn leaves(&self) -> impl Iterator<Item = &'a P> + '_ {
+        self.bbox_item.leaves()
+    }
+
+    /// Determine the zoom level at which the cluster expands, like `BboxItem::expansion_zoom`, or
+    /// `None` for a point.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use supercluster::{Supercluster, Options};
+    ///
+    /// let points = vec![[10.0, 50.0], [10.001, 50.0]];
+    /// let supercluster = Supercluster::load(Options::default(), points, |point| {
+    ///     Some(*point)
+    /// })?;
+    /// let tile = supercluster.tile(0, 0, 0);
+    ///
+    /// // The two points form a cluster, which splits on a zoom level a map can zoom in to
+    /// assert!(tile.items[0].expansion_zoom().is_some());
+    /// # Ok::<(), supercluster::Error>(())
+    /// ```
+    #[must_use]
+    pub fn expansion_zoom(&self) -> Option<u8> {
+        self.bbox_item.expansion_zoom()
+    }
+}
+
+// Written by hand, because a derive would also require the point type to be `Clone`, and an item
+// only holds references to points.
+impl<P> Clone for TileItem<'_, P> {
+    fn clone(&self) -> Self {
+        TileItem {
+            x: self.x,
+            y: self.y,
+            bbox_item: self.bbox_item.clone(),
         }
     }
 }
@@ -262,26 +371,9 @@ impl<P: Debug> Debug for TileItem<'_, P> {
             .field("y", &self.y)
             .field("center", &self.center())
             .field("item", &self.item())
-            .field("count", &self.count)
+            .field("count", &self.count())
             .field("expansion_zoom", &self.expansion_zoom())
             .finish_non_exhaustive()
-    }
-}
-
-// Written by hand, because a derive would compare the whole supercluster. Items are equal at the
-// same position with the same cluster or point and the same points that pass, counted first, which
-// is cheaper, and read one by one only when the items do not keep the same points of the same
-// supercluster. Clusters also need to expand on the same zoom level, which only needs finding when
-// the views that built them cluster up to other zoom levels.
-impl<P: PartialEq> PartialEq for TileItem<'_, P> {
-    fn eq(&self, other: &Self) -> bool {
-        self.x == other.x
-            && self.y == other.y
-            && self.item() == other.item()
-            && self.count == other.count
-            && (self.cluster_max_zoom == other.cluster_max_zoom
-                || self.expansion_zoom() == other.expansion_zoom())
-            && (self.keeps_the_same_points(other) || self.leaves().eq(other.leaves()))
     }
 }
 
@@ -333,14 +425,14 @@ impl<P> Supercluster<P> {
     /// `filter` is one of these, and the queries give the same results for the same condition:
     ///
     /// - A `Filter` that `filter` made, by value or by reference. A query runs its closure once
-    ///   for every point of every item it reads, so its cost grows with the points of the tile.
+    ///   for every point of every item it reads, so its cost grows with the points of the query.
     /// - A `CachedFilter` that `cache` made, behind a reference, an `Arc` or a `Box`. It
     ///   counts the points of a cluster that pass in constant time, so the cost grows with the
-    ///   items of the tile, not with the points in them.
+    ///   items of the query, not with the points in them.
     /// - A `CombinedFilter` of cached filters, by value or by reference, which a query evaluates
     ///   on the points it reads only.
     ///
-    /// The view holds `filter`. The items of its tiles borrow the cached filters, not the view, a
+    /// The view holds `filter`. The items of its queries borrow the cached filters, not the view, a
     /// `Filter` or a combined filter, so those can be temporaries, such as
     /// `supercluster.filter(...)` or `a.and(&b)`.
     ///
@@ -421,15 +513,50 @@ impl<'s, P, S: AsFilter<'s, P>> FilteredView<'s, P, S> {
     /// Retrieve the items of a tile, like `Supercluster::tile`, that have a point that passes the
     /// filter. Map the items to the type of your response with an iterator.
     ///
-    /// The items reuse what the query found, for example in `TileItem::expansion_zoom`. A cluster
-    /// that the tile also shows as a copy across the antimeridian is filtered once for each copy.
+    /// The items reuse what the query found, for example in `TileItem::expansion_zoom`.
     #[must_use]
     pub fn tile(&self, z: u8, x: u32, y: u32) -> Tile<'s, P> {
         let points = self.view.supercluster.points();
-
-        filter_tile(self.view, (z, x, y), |leaves, scratch| {
+        let place = place_filtered(self.view.supercluster, |leaves, scratch| {
             self.filter.matches(points, leaves, scratch)
-        })
+        });
+
+        build_tile(self.view, (z, x, y), Placement::MoveClusters, place)
+    }
+
+    /// Retrieve the clusters, and the points that are not clustered, within a bounding box at a
+    /// zoom level, like `Supercluster::clusters`, that have a point that passes the filter. A
+    /// cluster that moves to the center of the points that pass is in the box when that center is.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use supercluster::{Item, Supercluster, Options};
+    ///
+    /// // A point is a longitude, a latitude and whether it is available
+    /// let points = vec![(10.0, 50.0, true), (10.001, 50.0, false), (-100.0, -30.0, false)];
+    /// let supercluster = Supercluster::load(Options::default(), points, |point| {
+    ///     Some([point.0, point.1])
+    /// })?;
+    ///
+    /// let available = supercluster.filter(|point| point.2);
+    /// let items = supercluster
+    ///     .with_filter(&available)?
+    ///     .clusters([-180.0, -90.0, 180.0, 90.0], 0);
+    ///
+    /// // The cluster has one available point left, so it is that point, and the other point fails
+    /// assert_eq!(items.len(), 1);
+    /// assert!(matches!(items[0].item(), Item::Point { index: 0, .. }));
+    /// # Ok::<(), supercluster::Error>(())
+    /// ```
+    #[must_use]
+    pub fn clusters(&self, bbox: [f64; 4], zoom: u8) -> Vec<BboxItem<'s, P>> {
+        let points = self.view.supercluster.points();
+        let place = place_filtered(self.view.supercluster, |leaves, scratch| {
+            self.filter.matches(points, leaves, scratch)
+        });
+
+        build_bbox(self.view, bbox, zoom, Placement::MoveClusters, place)
     }
 
     /// Determine the zoom level at which a cluster expands, like
@@ -476,7 +603,7 @@ impl<P, S> Debug for FilteredView<'_, P, S> {
     }
 }
 
-/// What an item of a tile keeps, which a tile builder decides for every item of the KD-tree.
+/// What an item of a query keeps, which the query decides for every item of the KD-tree.
 struct Placed<'a> {
     /// The number of points of the item, or of the ones that pass the filter.
     count: u32,
@@ -491,16 +618,29 @@ struct Placed<'a> {
     position: [f64; 2],
 }
 
+impl<'a> Placed<'a> {
+    /// Turn what an item keeps into the item of a query of `view`.
+    fn into_item<P>(self, view: View<'a, P>) -> BboxItem<'a, P> {
+        BboxItem {
+            count: self.count,
+            supercluster: view.supercluster,
+            cluster_max_zoom: view.cluster_max_zoom,
+            handle: self.handle,
+            matches: self.matches,
+            position: self.position,
+        }
+    }
+}
+
 /// Build the items of a tile and place them. `tile` is the zoom level, X and Y coordinates of the
 /// tile. `place` gets the handle and the normalized position of every item of the KD-tree in the
-/// tile, the bounds of the tile and its buffer, and buffers to reuse, and returns what the item
-/// keeps, or `None` to leave it out. `kind` tells whether `place` moves clusters, and if so, it also
-/// gets the clusters that can move into the bounds. Every tile is built through it, so a tile with and without a
-/// filter place their items the same way, and keep the ones that end up in the bounds.
+/// tile, the bounds of the area that found it, and buffers to reuse, and returns what the item
+/// keeps, or `None` to leave it out. `placement` tells whether `place` moves clusters. It keeps the
+/// items that end up in the area that found them.
 fn build_tile<'a, P>(
     view: View<'a, P>,
     tile: (u8, u32, u32),
-    kind: TileItems,
+    placement: Placement,
     mut place: impl FnMut(u32, [f64; 2], Bounds, &mut Scratch) -> Option<Placed<'a>>,
 ) -> Tile<'a, P> {
     let supercluster = view.supercluster;
@@ -513,13 +653,13 @@ fn build_tile<'a, P>(
     supercluster.for_each_in_tile(
         view.cluster_max_zoom,
         tile,
-        kind,
-        |handle, position, origin_x, bounds| {
-            let Some(placed) = place(handle, position, bounds, &mut scratch) else {
+        placement,
+        |handle, position, area| {
+            let Some(placed) = place(handle, position, area.bounds, &mut scratch) else {
                 return;
             };
 
-            if !bounds.contains(placed.position) {
+            if !area.bounds.contains(placed.position) {
                 scratch.give_back(placed.matches);
 
                 return;
@@ -527,17 +667,12 @@ fn build_tile<'a, P>(
 
             // A copy of the item across the antimeridian is placed by the origin of its copy of the
             // world, so it keeps its own position
-            let [x, y] = supercluster.tile_position(placed.position, z2, origin_x, tile_y);
+            let [x, y] = supercluster.tile_position(placed.position, z2, area.origin_x, tile_y);
 
             items.push(TileItem {
                 x,
                 y,
-                count: placed.count,
-                supercluster,
-                cluster_max_zoom: view.cluster_max_zoom,
-                handle: placed.handle,
-                matches: placed.matches,
-                position: placed.position,
+                bbox_item: placed.into_item(view),
             });
         },
     );
@@ -545,90 +680,133 @@ fn build_tile<'a, P>(
     Tile { items }
 }
 
-/// Build the items of a tile that have a point that passes a filter. `tile` is the zoom level, X
-/// and Y coordinates of the tile. `find_matches` gets the positions of the points of an item in the
-/// points of the supercluster and buffers to reuse, and returns how many pass and which ones, or
-/// `None` if none passes.
-fn filter_tile<'a, P>(
+/// Build the items of a bounding box at a zoom level and place them, like `build_tile`.
+fn build_bbox<'a, P>(
     view: View<'a, P>,
-    tile: (u8, u32, u32),
-    mut find_matches: impl FnMut(Range<usize>, &mut Scratch) -> Option<(u32, Matches<'a>)>,
-) -> Tile<'a, P> {
-    let supercluster = view.supercluster;
+    bbox: [f64; 4],
+    zoom: u8,
+    placement: Placement,
+    mut place: impl FnMut(u32, [f64; 2], Bounds, &mut Scratch) -> Option<Placed<'a>>,
+) -> Vec<BboxItem<'a, P>> {
+    let mut items = vec![];
+    let mut scratch = Scratch::default();
 
-    build_tile(
-        view,
-        tile,
-        TileItems::MoveClusters,
-        |handle, position, bounds, scratch| {
-            let leaves = supercluster.leaf_range(handle);
+    view.supercluster.for_each_in_bbox(
+        view.cluster_max_zoom,
+        bbox,
+        zoom,
+        placement,
+        |handle, position, area| {
+            let Some(placed) = place(handle, position, area.bounds, &mut scratch) else {
+                return;
+            };
 
-            // An item outside the bounds is only worth filtering if it can move into them
-            if !supercluster.can_end_up_in(handle, position, bounds) {
-                return None;
+            // The same check as in `build_tile`, written out in both, because a function shared by
+            // them made a tile of a few items measurably slower
+            if !area.bounds.contains(placed.position) {
+                scratch.give_back(placed.matches);
+
+                return;
             }
 
-            let (count, matches) = find_matches(leaves.clone(), scratch)?;
-            let positions = supercluster.positions();
-            let only = || {
-                (count == 1)
-                    .then(|| matches.first(leaves.clone()))
-                    .flatten()
-            };
-
-            let placed = if count as usize == leaves.len() {
-                Placed {
-                    count,
-                    handle,
-                    matches,
-                    position,
-                }
-            } else if let Some(leaf) = only() {
-                // A cluster with one point left is that point, exactly where it is, and the next item
-                // reuses its bits
-                scratch.give_back(matches);
-
-                Placed {
-                    count,
-                    handle: leaf as u32,
-                    matches: Matches::All,
-                    position: positions[leaf],
-                }
-            } else {
-                let center = center_of_left(positions, &matches, leaves.clone(), count);
-
-                Placed {
-                    count,
-                    handle,
-                    matches,
-                    position: center,
-                }
-            };
-
-            Some(placed)
+            items.push(placed.into_item(view));
         },
-    )
+    );
+
+    items
+}
+
+/// Get what places the items of a query that have a point that passes a filter. `find_matches`
+/// gets the positions of the points of an item in the points of the supercluster and buffers to
+/// reuse, and returns how many pass and which ones, or `None` if none passes. A cluster with points
+/// that fail moves to the center of the points that pass, and one with a single point left becomes
+/// that point.
+fn place_filtered<'a, P>(
+    supercluster: &'a Supercluster<P>,
+    mut find_matches: impl FnMut(Range<usize>, &mut Scratch) -> Option<(u32, Matches<'a>)>,
+) -> impl FnMut(u32, [f64; 2], Bounds, &mut Scratch) -> Option<Placed<'a>> {
+    move |handle, position, bounds, scratch| {
+        let leaves = supercluster.leaf_range(handle);
+
+        // An item outside the bounds is only worth filtering if it can move into them
+        if !supercluster.can_end_up_in(handle, position, bounds) {
+            return None;
+        }
+
+        let (count, matches) = find_matches(leaves.clone(), scratch)?;
+        let positions = supercluster.positions();
+        let only = || {
+            (count == 1)
+                .then(|| matches.first(leaves.clone()))
+                .flatten()
+        };
+
+        let placed = if count as usize == leaves.len() {
+            Placed {
+                count,
+                handle,
+                matches,
+                position,
+            }
+        } else if let Some(leaf) = only() {
+            // A cluster with one point left is that point, exactly where it is, and the next item
+            // reuses its bits
+            scratch.give_back(matches);
+
+            Placed {
+                count,
+                handle: leaf as u32,
+                matches: Matches::All,
+                position: positions[leaf],
+            }
+        } else {
+            let center = center_of_left(positions, &matches, leaves.clone(), count);
+
+            Placed {
+                count,
+                handle,
+                matches,
+                position: center,
+            }
+        };
+
+        Some(placed)
+    }
+}
+
+/// Get what places the items of a query where every point passes. No item moves or loses points,
+/// so it skips the work of `place_filtered` for each item, which `tile` measurably pays for on
+/// tiles with many items.
+fn place_every_point<'a, P>(
+    supercluster: &'a Supercluster<P>,
+) -> impl FnMut(u32, [f64; 2], Bounds, &mut Scratch) -> Option<Placed<'a>> + 'a {
+    move |handle, position, _, _| {
+        Some(Placed {
+            count: supercluster.leaf_range(handle).len() as u32,
+            handle,
+            matches: Matches::All,
+            position,
+        })
+    }
 }
 
 /// Build the items of a tile where every point passes. `tile` is the zoom level, X and Y
-/// coordinates of the tile. No item moves or loses points, so it skips the work of `filter_tile`
-/// for each item, which `tile` measurably pays for on tiles with many items.
+/// coordinates of the tile.
 pub(crate) fn every_point_tile<P>(view: View<'_, P>, tile: (u8, u32, u32)) -> Tile<'_, P> {
-    let supercluster = view.supercluster;
+    let place = place_every_point(view.supercluster);
 
-    build_tile(
-        view,
-        tile,
-        TileItems::StayInPlace,
-        |handle, position, _, _| {
-            Some(Placed {
-                count: supercluster.leaf_range(handle).len() as u32,
-                handle,
-                matches: Matches::All,
-                position,
-            })
-        },
-    )
+    build_tile(view, tile, Placement::StayInPlace, place)
+}
+
+/// Build the items of a bounding box at a zoom level where every point passes.
+pub(crate) fn every_point_bbox<P>(
+    view: View<'_, P>,
+    bbox: [f64; 4],
+    zoom: u8,
+) -> Vec<BboxItem<'_, P>> {
+    let place = place_every_point(view.supercluster);
+
+    build_bbox(view, bbox, zoom, Placement::StayInPlace, place)
 }
 
 /// Find the center of the `count` points at the positions `leaves` that pass, from the sum of their
@@ -1977,5 +2155,260 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].count(), 2);
         assert!((x - 10.5).abs() < 1e-9 && (y - 10.0).abs() < 1e-9);
+    }
+
+    /// The whole world, as a bounding box.
+    const WORLD: [f64; 4] = [-180.0, -90.0, 180.0, 90.0];
+
+    /// Summarize the items of a bounding box as the ID or index and the number of points left of
+    /// each, sorted, because the items come in no set order.
+    fn summarize_bbox(items: &[BboxItem<'_, TestPoint>]) -> Vec<(usize, u32)> {
+        let mut summaries: Vec<_> = items
+            .iter()
+            .map(|bbox_item| {
+                let id = match bbox_item.item() {
+                    Item::Cluster(cluster) => cluster.id().get() as usize,
+                    Item::Point { index, .. } => index,
+                };
+
+                (id, bbox_item.count())
+            })
+            .collect();
+
+        summaries.sort_unstable();
+        summaries
+    }
+
+    /// Load the points and get the filtered items of the bounding box at the zoom level, which keep
+    /// the points the filter keeps.
+    fn filtered_clusters(
+        points: &[(f64, f64, bool)],
+        bbox: [f64; 4],
+        zoom: u8,
+    ) -> Vec<(usize, u32)> {
+        let supercluster = load(points);
+
+        summarize_bbox(
+            &supercluster
+                .with_filter(supercluster.filter(|point| point.keep))
+                .unwrap()
+                .clusters(bbox, zoom),
+        )
+    }
+
+    #[test]
+    fn test_clusters_matches_filtered_clusters_accepting_every_point() {
+        let supercluster = load(&create_spread_points(500));
+        let every_point = supercluster.filter(|_| true);
+        let boxes = [
+            WORLD,
+            [-30.0, -20.0, 40.0, 60.0],
+            [150.0, -60.0, -150.0, 60.0],
+        ];
+
+        // Items without a filter are items where every point passes, on every view
+        for view in [supercluster.view(), supercluster.with_cluster_max_zoom(3)] {
+            for zoom in 0..=6 {
+                for bbox in boxes {
+                    assert_eq!(
+                        view.clusters(bbox, zoom),
+                        view.with_filter(&every_point).unwrap().clusters(bbox, zoom),
+                        "{bbox:?} on zoom {zoom}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_clusters_items_have_their_points_and_centers() {
+        let supercluster = load(&create_spread_points(500));
+
+        for bbox_item in supercluster.clusters(WORLD, 0) {
+            match bbox_item.item() {
+                Item::Cluster(cluster) => {
+                    assert_eq!(bbox_item.count(), cluster.total_count());
+                    assert_eq!(bbox_item.center(), Some(cluster.center()));
+                    assert_eq!(
+                        bbox_item.expansion_zoom(),
+                        supercluster.cluster_expansion_zoom(cluster.id()).ok()
+                    );
+                    assert!(bbox_item
+                        .leaves()
+                        .eq(supercluster.leaves(cluster.id()).unwrap()));
+                }
+                Item::Point { point, .. } => {
+                    assert_eq!(bbox_item.count(), 1);
+                    assert_eq!(bbox_item.center(), None);
+                    assert_eq!(bbox_item.expansion_zoom(), None);
+                    assert!(bbox_item.leaves().eq([point]));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_filtered_clusters_counts_every_point_that_passes_once() {
+        for points in [
+            create_spread_points(2000),
+            create_points_of_a_cluster_that_moves(),
+        ] {
+            let passing = points.iter().filter(|(_, _, keep)| *keep).count() as u32;
+
+            // Wherever the filter moves a cluster to, it stays in the world
+            for zoom in 0..=17 {
+                let counted: u32 = filtered_clusters(&points, WORLD, zoom)
+                    .iter()
+                    .map(|(_, count)| count)
+                    .sum();
+
+                assert_eq!(counted, passing, "zoom {zoom}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_filtered_clusters_with_a_cluster_that_moves_into_the_box() {
+        let points = create_points_of_a_cluster_that_moves();
+        let west = [-20.0, 0.0, -1.0, 20.0];
+        let east = [0.0, 0.0, 20.0, 20.0];
+        let supercluster = load(&points);
+
+        // Without a filter, the cluster holds every point, west of the edge
+        assert_eq!(summarize_bbox(&supercluster.clusters(west, 1)).len(), 1);
+        assert!(supercluster.clusters(east, 1).is_empty());
+
+        // With it, the only point that passes is left, east of the edge
+        assert!(filtered_clusters(&points, west, 1).is_empty());
+        assert_eq!(filtered_clusters(&points, east, 1), [(101, 1)]);
+    }
+
+    #[test]
+    fn test_filtered_clusters_with_few_points_left_moves_the_cluster() {
+        let supercluster = load(&[
+            (10.0, 50.0, true),
+            (10.002, 50.0, true),
+            (10.004, 50.0, false),
+        ]);
+        let filter = supercluster.filter(|point| point.keep);
+        let items = supercluster
+            .with_filter(&filter)
+            .unwrap()
+            .clusters(WORLD, 0);
+
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].count(), 2);
+        assert!(items[0].leaves().all(|point| point.keep));
+
+        // The center of the two points that pass, where the cluster has the center of all three
+        let Some([lng, lat]) = items[0].center() else {
+            panic!("the item is a cluster");
+        };
+
+        assert!((lng - 10.001).abs() < 1e-9 && (lat - 50.0).abs() < 1e-9);
+        assert!(matches!(
+            items[0].item(),
+            Item::Cluster(cluster) if (cluster.center()[0] - 10.002).abs() < 1e-9
+        ));
+    }
+
+    #[test]
+    fn test_filtered_clusters_when_the_box_crosses_the_antimeridian() {
+        let points = [
+            (175.0, 0.0, true),
+            (176.0, 0.0, true),
+            (177.0, 0.0, false),
+            (-175.0, 0.0, true),
+            (-176.0, 0.0, true),
+            (-177.0, 0.0, false),
+        ];
+        let crossing = filtered_clusters(&points, [170.0, -10.0, -170.0, 10.0], 0);
+        let mut sides = filtered_clusters(&points, [170.0, -10.0, 180.0, 10.0], 0);
+
+        sides.extend(filtered_clusters(&points, [-180.0, -10.0, -170.0, 10.0], 0));
+        sides.sort_unstable();
+
+        // A cluster on each side, each with its two points that pass, and none twice
+        assert_eq!(crossing.len(), 2);
+        assert!(crossing.iter().all(|&(_, count)| count == 2));
+        assert_eq!(crossing, sides);
+    }
+
+    #[test]
+    fn test_filtered_clusters_with_a_cached_filter_matches_a_filter() {
+        let supercluster = load(&create_spread_points(500));
+        let cached_filter = supercluster.filter(|point| point.keep).cache();
+        let mut items = 0;
+
+        for view in [supercluster.view(), supercluster.with_cluster_max_zoom(3)] {
+            for zoom in 0..=6 {
+                let filtered = view
+                    .with_filter(supercluster.filter(|point| point.keep))
+                    .unwrap()
+                    .clusters(WORLD, zoom);
+                let selected = view
+                    .with_filter(&cached_filter)
+                    .unwrap()
+                    .clusters(WORLD, zoom);
+
+                // Equal items keep the same points, at the same center
+                assert_eq!(selected, filtered);
+
+                for (selected, filtered) in selected.iter().zip(&filtered) {
+                    assert_eq!(selected.center(), filtered.center());
+                }
+
+                items += selected.len();
+            }
+        }
+
+        assert!(items > 0);
+    }
+
+    #[test]
+    fn test_filtered_clusters_with_cartesian_coordinates() {
+        let range = DataRange::new(0.0, 500.0, 100.0, 600.0);
+        let options = Options::builder()
+            .coordinate_system(CoordinateSystem::Cartesian { range })
+            .build()
+            .unwrap();
+        let supercluster = Supercluster::load(
+            options,
+            vec![
+                TestPoint::new(10.0, 510.0, true),
+                TestPoint::new(10.5, 510.0, false),
+                TestPoint::new(11.0, 510.0, true),
+                TestPoint::new(90.0, 590.0, true),
+            ],
+            |point| point.coordinates,
+        )
+        .unwrap();
+        let filter = supercluster.filter(|point| point.keep);
+        let view = supercluster.with_filter(&filter).unwrap();
+
+        // The bounding box is in the units of the data, and holds the cluster only
+        let items = view.clusters([0.0, 500.0, 50.0, 550.0], 0);
+
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].count(), 2);
+        assert!(matches!(
+            items[0].center(),
+            Some([x, y]) if (x - 10.5).abs() < 1e-9 && (y - 510.0).abs() < 1e-9
+        ));
+
+        assert_eq!(view.clusters([0.0, 500.0, 100.0, 600.0], 0).len(), 2);
+    }
+
+    #[test]
+    fn test_debug_of_a_bbox_item() {
+        let supercluster = load(&[(10.0, 50.0, true), (10.001, 50.0, true)]);
+        let items = supercluster.clusters(WORLD, 0);
+
+        // The output shows the item, not the whole supercluster it comes from
+        let debug = format!("{:?}", items[0]);
+
+        assert!(debug.starts_with("BboxItem { center: Some("));
+        assert!(debug.contains("count: 2, expansion_zoom: Some("));
+        assert!(!debug.contains("trees"));
     }
 }

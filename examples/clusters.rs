@@ -9,8 +9,8 @@ fn main() -> Result<(), supercluster::Error> {
     )?;
 
     // Get clusters for a given bounding box and zoom level
-    for item in supercluster.clusters([101.0, 0.0, 105.0, 2.0], 2) {
-        match item {
+    for bbox_item in supercluster.clusters([101.0, 0.0, 105.0, 2.0], 2) {
+        match bbox_item.item() {
             Item::Cluster(cluster) => {
                 let [lng, lat] = cluster.center();
 

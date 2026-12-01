@@ -154,7 +154,7 @@ impl CachedFilter {
     /// reference, an `Arc` or a `Box`, or a combined filter, by value or by reference.
     ///
     /// Combining runs nothing: the combined filter borrows the cached filters, and a query
-    /// evaluates it on the points of its tile only, so its cost grows with the points of the tile,
+    /// evaluates it on the points it reads only, so its cost grows with the points of the query,
     /// not with all the points. Both cached filters must come from the supercluster that
     /// `with_filter` is called on, or it returns `Error::ForeignCachedFilter`.
     ///
@@ -264,10 +264,10 @@ impl Debug for CachedFilter {
 }
 
 /// A filter that combines cached filters with the `and` and `or` methods and the `not` function,
-/// which each query works out again, on the points of its tile only. It borrows the cached filters
+/// which each query works out again, on the points it reads only. It borrows the cached filters
 /// and runs nothing when it is made.
 ///
-/// Its cost grows with the points of the tile, not with all the points. Nothing is cached, so it
+/// Its cost grows with the points of the query, not with all the points. Nothing is cached, so it
 /// always reads the current cached filters. `cache` turns it into a `CachedFilter`, which a query
 /// reads in constant time, to keep a combined filter that many queries share. It combines cached
 /// filters only, because a `Filter` runs its closure on each query instead.
@@ -427,7 +427,7 @@ impl<'s> CombinedFilter<'s> {
 
 /// Keep the points that do not pass `filter`: a cached filter, behind a reference, an `Arc` or a
 /// `Box`, or a combined filter, by value or by reference. Like `and` and `or`, it runs nothing, and
-/// a query evaluates it on the points of its tile only. The negation of a single cached filter
+/// a query evaluates it on the points it reads only. The negation of a single cached filter
 /// reads the counts of that cached filter, so it is nearly as fast as caching the negation,
 /// without a cached copy of its own.
 ///
@@ -480,9 +480,10 @@ impl Debug for CombinedFilter<'_> {
 /// `Supercluster::filter` makes.
 ///
 /// It runs nothing when it is made and caches nothing, so every query reads the current data. A
-/// query runs the closure on the points under its tile only, so a zoomed-out tile, which covers
-/// the most points, costs the most. `cache` runs the closure once on every point instead, for many
-/// queries to reuse.
+/// query runs the closure only on the points it covers: those in or near its tile or bounding box,
+/// or those of the cluster `cluster_expansion_zoom` gets. A query that covers the most points
+/// costs the most. `cache` runs the closure once on every point instead, for many queries to
+/// reuse.
 ///
 /// It borrows the supercluster that made it, whose points `cache` reads, so it cannot outlive that
 /// supercluster, and it is `Send` only when the points are `Sync`. A query runs the closure on its
@@ -513,7 +514,7 @@ impl<P, F: Fn(&P) -> bool> Filter<'_, P, F> {
     /// only when the closure reads data that changes, outside the points or shared through them.
     ///
     /// The scan does not branch on what the closure returns, so it runs as fast as the closure
-    /// allows. It then sums the positions of the points that pass, so a tile finds the center of
+    /// allows. It then sums the positions of the points that pass, so a query finds the center of
     /// the points left in a cluster without reading them.
     ///
     /// The closure is `Fn`, so a closure that keeps state, such as a count, holds it in a `Cell` or
@@ -576,7 +577,7 @@ impl<P, F> Debug for Filter<'_, P, F> {
 
 /// What `with_filter` keeps the points of: a `Filter`, by value or by reference, a `CachedFilter`,
 /// behind a reference, an `Arc` or a `Box`, or a `CombinedFilter`, by value or by reference. `'s`
-/// is the lifetime of the cached filters, which the items of a tile borrow, and `P` is the type of
+/// is the lifetime of the cached filters, which the items of a query borrow, and `P` is the type of
 /// the points. Only this crate implements it.
 pub trait AsFilter<'s, P>: private::Sealed<'s, P> {}
 

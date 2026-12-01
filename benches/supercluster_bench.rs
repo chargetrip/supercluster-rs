@@ -88,7 +88,7 @@ fn bench_many_points(c: &mut Criterion) {
     let cluster_id = supercluster
         .clusters([-180.0, -90.0, 180.0, 90.0], 0)
         .iter()
-        .find_map(|item| match item {
+        .find_map(|bbox_item| match bbox_item.item() {
             Item::Cluster(cluster) => Some(cluster.id()),
             Item::Point { .. } => None,
         })
@@ -251,7 +251,7 @@ fn bench_one_million_points(c: &mut Criterion) {
     let cluster_id = supercluster
         .clusters([-180.0, -90.0, 180.0, 90.0], 0)
         .iter()
-        .find_map(|item| match item {
+        .find_map(|bbox_item| match bbox_item.item() {
             Item::Cluster(cluster) => Some(cluster.id()),
             Item::Point { .. } => None,
         })

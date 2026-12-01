@@ -11,7 +11,7 @@ use std::time::Duration;
 use criterion::{criterion_group, criterion_main, BatchSize, Criterion};
 use geojson::{Feature, Geometry};
 use geojson_v3::{Feature as FeatureV3, Geometry as GeometryV3, Value as ValueV3};
-use supercluster::{ClusterId, Item, Supercluster};
+use supercluster::{BboxItem, ClusterId, Item, Supercluster};
 use supercluster_v3::{
     CoordinateSystem as CoordinateSystemV3, Supercluster as SuperclusterV3,
     SuperclusterOptions as SuperclusterOptionsV3,
@@ -73,7 +73,7 @@ fn find_cluster<P>(supercluster: &Supercluster<P>) -> (ClusterId, u64) {
     supercluster
         .clusters(WORLD, 0)
         .iter()
-        .find_map(|item| match item {
+        .find_map(|bbox_item| match bbox_item.item() {
             Item::Cluster(cluster) => Some((cluster.id(), u64::from(cluster.total_count()))),
             Item::Point { .. } => None,
         })
@@ -182,7 +182,7 @@ fn compare_one_million_points(c: &mut Criterion) {
         b.iter(|| {
             v4.clusters(black_box(WORLD), black_box(3))
                 .iter()
-                .map(Item::to_feature)
+                .map(BboxItem::to_feature)
                 .collect::<Vec<_>>()
         })
     });

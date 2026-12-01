@@ -17,7 +17,7 @@ use geojson::{
 };
 use serde::{ser::SerializeMap, Serialize, Serializer};
 
-use crate::{supercluster::Cluster, Error, Item, Options, Supercluster, Tile, TileItem};
+use crate::{supercluster::Cluster, BboxItem, Error, Item, Options, Supercluster, Tile, TileItem};
 
 impl<P: Borrow<Feature>> Supercluster<P> {
     /// Load GeoJSON features into a new supercluster, like `load`. A feature can be shared, such as
@@ -71,8 +71,8 @@ fn get_coordinates(feature: &Feature) -> Option<[f64; 2]> {
 impl Cluster<'_> {
     /// Get the GeoJSON properties of the cluster, with their keys in alphabetical order:
     /// `cluster`, `cluster_id` and `point_count`, where `point_count` is all the points of the
-    /// cluster, or the ones that pass for a filtered tile. Both
-    /// `get_properties` and `ClusterPropertiesView` build on them, so they always agree.
+    /// cluster, or the ones that pass for a filtered query. Both `get_properties` and
+    /// `ClusterPropertiesView` build on them, so they always agree.
     fn properties(&self, point_count: u32) -> [(&'static str, ClusterProperty); 3] {
         [
             ("cluster", ClusterProperty::Flag(true)),
@@ -100,8 +100,9 @@ impl Cluster<'_> {
         self.feature_at(Geometry::new_point(self.center()), self.total_count())
     }
 
-    /// Convert the cluster into a GeoJSON feature with the geometry, so a tile does not compute
-    /// a center it replaces with the position in the tile, and with `point_count` points.
+    /// Convert the cluster into a GeoJSON feature with `geometry` and `point_count` points. A
+    /// `TileItem` passes its position in the tile, and a `BboxItem` its coordinates, which in a
+    /// filtered query are the center of the points that pass.
     fn feature_at(&self, geometry: Geometry, point_count: u32) -> Feature {
         Feature {
             id: Some(Id::Number(self.id().get().into())),
@@ -121,6 +122,21 @@ impl<P: Borrow<Feature>> Item<'_, P> {
         match self {
             Item::Cluster(cluster) => cluster.to_feature(),
             Item::Point { point, .. } => (*point).borrow().clone(),
+        }
+    }
+}
+
+impl<P: Borrow<Feature>> BboxItem<'_, P> {
+    /// Convert the item into a GeoJSON feature: the point as it was loaded, or the cluster at its
+    /// center, with `count` as its `point_count`. In a filtered query, the center and the count
+    /// are the ones of the points that pass.
+    #[must_use]
+    pub fn to_feature(&self) -> Feature {
+        match self.item() {
+            Item::Cluster(cluster) => {
+                cluster.feature_at(Geometry::new_point(self.coordinates()), self.count())
+            }
+            Item::Point { point, .. } => point.borrow().clone(),
         }
     }
 }
@@ -379,8 +395,8 @@ mod tests {
         let mut indexes: Vec<usize> = supercluster
             .clusters([-180.0, -90.0, 180.0, 90.0], 17)
             .iter()
-            .filter_map(|item| match item {
-                Item::Point { index, .. } => Some(*index),
+            .filter_map(|bbox_item| match bbox_item.item() {
+                Item::Point { index, .. } => Some(index),
                 Item::Cluster(_) => None,
             })
             .collect();
@@ -435,12 +451,12 @@ mod tests {
             let owned_features: Vec<Feature> = owned
                 .clusters(world, zoom)
                 .iter()
-                .map(Item::to_feature)
+                .map(BboxItem::to_feature)
                 .collect();
             let shared_features: Vec<Feature> = shared
                 .clusters(world, zoom)
                 .iter()
-                .map(Item::to_feature)
+                .map(BboxItem::to_feature)
                 .collect();
 
             assert_eq!(shared_features, owned_features);
@@ -504,7 +520,7 @@ mod tests {
         let items = supercluster.clusters([-180.0, -90.0, 180.0, 90.0], 0);
         let clusters: Vec<_> = items
             .iter()
-            .filter_map(|item| match item {
+            .filter_map(|bbox_item| match bbox_item.item() {
                 Item::Cluster(cluster) => Some(cluster),
                 Item::Point { .. } => None,
             })
@@ -531,13 +547,16 @@ mod tests {
     }
 
     #[test]
-    fn test_item_to_feature() {
+    fn test_bbox_item_to_feature() {
         let supercluster = load_features();
         let items = supercluster.clusters([-180.0, -90.0, 180.0, 90.0], 0);
 
         assert_eq!(items.len(), 1);
 
         let feature = items[0].to_feature();
+
+        // Without a filter, the item is the whole cluster
+        assert_eq!(feature, items[0].item().to_feature());
 
         assert!(feature.contains_property("cluster"));
         assert_eq!(feature.property("point_count"), Some(&JsonValue::from(2)));
@@ -600,12 +619,43 @@ mod tests {
     }
 
     #[test]
+    fn test_filtered_bbox_item_to_feature() {
+        let features = vec![
+            create_feature("a", 10.0, 50.0),
+            create_feature("b", 10.0001, 50.0),
+            create_feature("c", 10.0002, 50.0),
+        ];
+        let supercluster = Supercluster::load_features(Options::default(), features).unwrap();
+        let passing = supercluster.filter(|feature| feature.id != Some(Id::String("c".into())));
+        let items = supercluster
+            .with_filter(&passing)
+            .unwrap()
+            .clusters([-180.0, -90.0, 180.0, 90.0], 0);
+
+        assert_eq!(items.len(), 1);
+
+        // The cluster counts the two points that pass, at their center
+        let feature = items[0].to_feature();
+        let center = get_coordinates(&feature).unwrap();
+
+        assert_eq!(feature.property("point_count"), Some(&JsonValue::from(2)));
+        assert!((center[0] - 10.00005).abs() < 1e-9);
+        assert!((center[1] - 50.0).abs() < 1e-9);
+
+        // The cluster itself still has all of its points
+        assert_eq!(
+            items[0].item().to_feature().property("point_count"),
+            Some(&JsonValue::from(3))
+        );
+    }
+
+    #[test]
     fn test_point_item_to_feature() {
         let supercluster = load_features();
         let items = supercluster.clusters([-180.0, -90.0, 180.0, 90.0], 17);
         let item = items
             .iter()
-            .find(|item| matches!(item, Item::Point { index: 0, .. }))
+            .find(|bbox_item| matches!(bbox_item.item(), Item::Point { index: 0, .. }))
             .unwrap();
 
         assert_eq!(item.to_feature(), create_feature("a", 10.0, 50.0));

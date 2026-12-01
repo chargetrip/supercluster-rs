@@ -32,7 +32,10 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    kdbush::KDBush, sums::Positions, tile::every_point_tile, DataRange, Error, Options, Tile,
+    kdbush::KDBush,
+    sums::Positions,
+    tile::{every_point_bbox, every_point_tile},
+    BboxItem, DataRange, Error, Options, Tile,
 };
 
 /// The highest maximum zoom level a supercluster supports. Building options with a higher
@@ -109,7 +112,7 @@ struct Clusters {
 
     /// How far the points of every cluster can be from its center, in steps of `spread_step` of
     /// the zoom level it formed on, or `UNKNOWN_SPREAD`. The center of any of its points is as
-    /// close, so a filtered tile skips a cluster that is further from the tile. Reading a
+    /// close, so a filtered query skips a cluster that is further from its area. Reading a
     /// supercluster finds them again from the children.
     #[cfg_attr(feature = "serde", serde(skip))]
     spreads: Vec<u8>,
@@ -319,8 +322,8 @@ impl Cluster<'_> {
         self.id
     }
 
-    /// Get the number of all the points of the cluster, also in a filtered tile, where
-    /// `TileItem::count` counts the ones that pass.
+    /// Get the number of all the points of the cluster, also in a filtered query, where
+    /// `BboxItem::count` and `TileItem::count` count the ones that pass.
     #[must_use]
     pub fn total_count(&self) -> u32 {
         self.total_count
@@ -424,7 +427,7 @@ pub struct Supercluster<P> {
     /// The clusters of every zoom level.
     clusters: Clusters,
 
-    /// How far past a tile a filtered tile searches the KD-tree of the clusters of each zoom level,
+    /// How far past an area a filtered query searches the KD-tree of the clusters of each zoom level,
     /// to find every cluster that can move into it: the widest spread of a cluster in the tree,
     /// normalized.
     reaches: Vec<f64>,
@@ -446,7 +449,7 @@ mod format {
 
     /// The version of the format. Raise it with every change to what a supercluster writes, except
     /// type names.
-    const VERSION: u32 = 2;
+    const VERSION: u32 = 1;
 
     /// The version of the format, which writes `VERSION` and reads only `VERSION`.
     struct Version;
@@ -781,12 +784,12 @@ impl<P> Supercluster<P> {
     /// let world = [-180.0, -90.0, 180.0, 90.0];
     ///
     /// // The options cluster up to zoom level 16, so the two points form a cluster on 1
-    /// assert!(matches!(supercluster.clusters(world, 1)[0], Item::Cluster(_)));
+    /// assert!(matches!(supercluster.clusters(world, 1)[0].item(), Item::Cluster(_)));
     ///
     /// // A view that clusters up to 0 instead returns the points on 1
     /// let items = supercluster.with_cluster_max_zoom(0).clusters(world, 1);
     ///
-    /// assert!(items.iter().all(|item| matches!(item, Item::Point { .. })));
+    /// assert!(items.iter().all(|bbox_item| matches!(bbox_item.item(), Item::Point { .. })));
     /// # Ok::<(), supercluster::Error>(())
     /// ```
     #[must_use]
@@ -810,8 +813,28 @@ impl<P> Supercluster<P> {
     ///
     /// The items come in no set order. The same query on the same supercluster returns them in the
     /// same order, but a minor release may change it, so sort them if you need an order.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use supercluster::{Item, Supercluster, Options};
+    ///
+    /// let points = vec![[10.0, 50.0], [10.001, 50.0], [-100.0, -30.0]];
+    /// let supercluster =
+    ///     Supercluster::load(Options::default(), points, |point| Some(*point))?;
+    ///
+    /// for bbox_item in supercluster.clusters([-180.0, -90.0, 180.0, 90.0], 0) {
+    ///     match bbox_item.item() {
+    ///         Item::Cluster(cluster) => {
+    ///             println!("cluster {} of {} points", cluster.id().get(), bbox_item.count())
+    ///         }
+    ///         Item::Point { index, .. } => println!("point {index}"),
+    ///     }
+    /// }
+    /// # Ok::<(), supercluster::Error>(())
+    /// ```
     #[must_use]
-    pub fn clusters(&self, bbox: [f64; 4], zoom: u8) -> Vec<Item<'_, P>> {
+    pub fn clusters(&self, bbox: [f64; 4], zoom: u8) -> Vec<BboxItem<'_, P>> {
         self.view().clusters(bbox, zoom)
     }
 
@@ -831,7 +854,7 @@ impl<P> Supercluster<P> {
             .clusters
             .children_of(cluster)
             .iter()
-            .map(|&handle| self.item(handle, self.position(handle))))
+            .map(|&handle| self.item_of(handle)))
     }
 
     /// Retrieve a cluster by its ID, with its number of points and its center.
@@ -860,7 +883,7 @@ impl<P> Supercluster<P> {
     pub fn cluster(&self, cluster_id: ClusterId) -> Result<Cluster<'_>, Error> {
         let cluster = self.cluster_index(cluster_id)?;
 
-        Ok(self.cluster_at(cluster, self.clusters.positions[cluster]))
+        Ok(self.cluster_at(cluster))
     }
 
     /// Retrieve the points of a cluster, as they were loaded. They are next to each other in
@@ -984,9 +1007,9 @@ impl<P> Supercluster<P> {
         }
     }
 
-    /// Find how far past a tile a filtered tile searches the KD-tree of the clusters of each zoom
+    /// Find how far past an area a filtered query searches the KD-tree of the clusters of each zoom
     /// level: the widest spread of a cluster in it. Points do not move, so the search of the points
-    /// does not reach past the tile.
+    /// does not reach past the area.
     fn set_reaches(&mut self) {
         self.reaches = self
             .trees
@@ -1001,15 +1024,6 @@ impl<P> Supercluster<P> {
                     .fold(0.0, f64::max)
             })
             .collect();
-    }
-
-    /// Get the normalized position of an item of a KD-tree, from the table of clusters or of the
-    /// points.
-    fn position(&self, handle: u32) -> [f64; 2] {
-        match self.handle(handle) {
-            Handle::Cluster(cluster) => self.clusters.positions[cluster],
-            Handle::Point(leaf) => self.positions[leaf],
-        }
     }
 
     /// Get the positions of the points that were clustered, with their running sums, which the
@@ -1040,16 +1054,10 @@ impl<P> Supercluster<P> {
         }
     }
 
-    /// Convert an item of a KD-tree into a cluster or a point, at the position the table of
-    /// clusters or of the points has for it.
+    /// Convert an item of a KD-tree into a cluster or a point.
     pub(crate) fn item_of(&self, handle: u32) -> Item<'_, P> {
-        self.item(handle, self.position(handle))
-    }
-
-    /// Convert an item of a KD-tree, at its normalized `position`, into a cluster or a point.
-    pub(crate) fn item(&self, handle: u32, position: [f64; 2]) -> Item<'_, P> {
         match self.handle(handle) {
-            Handle::Cluster(cluster) => Item::Cluster(self.cluster_at(cluster, position)),
+            Handle::Cluster(cluster) => Item::Cluster(self.cluster_at(cluster)),
             Handle::Point(leaf) => Item::Point {
                 index: self.indexes[leaf] as usize,
                 point: &self.points[leaf],
@@ -1057,15 +1065,14 @@ impl<P> Supercluster<P> {
         }
     }
 
-    /// Get the cluster with the number `cluster` in the table of clusters, at its normalized
-    /// `position`.
-    fn cluster_at(&self, cluster: usize, position: [f64; 2]) -> Cluster<'_> {
+    /// Get the cluster with the number `cluster` in the table of clusters.
+    fn cluster_at(&self, cluster: usize) -> Cluster<'_> {
         Cluster {
             // The clusters come after the points, so this is its handle, which fits a `u32`, as
             // `MAX_POINTS` explains
             id: ClusterId((self.points.len() + cluster) as u32),
             total_count: self.clusters.point_counts[cluster],
-            position,
+            position: self.clusters.positions[cluster],
             coordinate_system: &self.options.coordinate_system,
         }
     }
@@ -1156,64 +1163,151 @@ impl<P> Supercluster<P> {
     }
 
     /// Call `visit` with the handle and the normalized position of every item of the tile at zoom
-    /// level `z`, `x` tiles from the left and `y` tiles from the top, with the X of the tile the
-    /// position is relative to, and with the bounds of the tile and its buffer. That X is a world
-    /// width away from `x` for the items that the first and last tile show from across the
-    /// antimeridian.
+    /// level `z`, `x` tiles from the left and `y` tiles from the top, with the area of the tile
+    /// that found it. The first and last tile also search the opposite edge, across the
+    /// antimeridian, in an area whose `origin_x` is a world width away from `x`.
     ///
-    /// `items` tells whether the caller moves clusters. If it does, it also gets the clusters close
-    /// enough to move into the bounds, and keeps the items that end up in them.
+    /// `placement` tells whether the caller moves clusters. If it does, it also gets the clusters
+    /// close enough to move into an area, and keeps the items that end up in it.
     pub(crate) fn for_each_in_tile(
         &self,
         cluster_max_zoom: u8,
         (z, x, y): (u8, u32, u32),
-        items: TileItems,
-        mut visit: impl FnMut(u32, [f64; 2], f64, Bounds),
+        placement: Placement,
+        mut visit: impl FnMut(u32, [f64; 2], Area),
     ) {
         let index = self.tree_index(z, cluster_max_zoom);
         let (x, y) = (f64::from(x), f64::from(y));
         let z2 = tiles_per_axis(z);
         let p = self.options.radius / f64::from(self.options.extent);
-        let top = (y - p) / z2;
-        let bottom = (y + 1.0 + p) / z2;
-
-        // A moved cluster is at most its spread from where the KD-tree has it
-        let reach = match items {
-            TileItems::StayInPlace => 0.0,
-            // Past the maximum zoom level there are only points, which do not move
-            TileItems::MoveClusters if index > usize::from(self.options.max_zoom) => 0.0,
-            TileItems::MoveClusters => self.reaches[index],
-        };
-
-        let mut visit_range = |min_x: f64, max_x: f64, origin_x: f64| {
-            let bounds = Bounds {
+        let area = |min_x: f64, max_x: f64, origin_x: f64| Area {
+            bounds: Bounds {
                 min_x,
-                min_y: top,
+                min_y: (y - p) / z2,
                 max_x,
-                max_y: bottom,
-            };
-
-            self.tree_range(
-                index,
-                [min_x, top, max_x, bottom],
-                reach,
-                |handle, position| visit(handle, position, origin_x, bounds),
-            );
+                max_y: (y + 1.0 + p) / z2,
+            },
+            origin_x,
         };
 
-        visit_range((x - p) / z2, (x + 1.0 + p) / z2, x);
+        let tile = area((x - p) / z2, (x + 1.0 + p) / z2, x);
+
+        self.for_each_in(index, tile, placement, &mut visit);
 
         // For `LngLat`, the first and last tile also show the other edge.
         // The two ends of a `Cartesian` range are not next to each other, so they do not wrap.
         if self.options.coordinate_system == CoordinateSystem::LngLat {
             if x == 0.0 {
-                visit_range(1.0 - p / z2, 1.0, z2);
+                self.for_each_in(index, area(1.0 - p / z2, 1.0, z2), placement, &mut visit);
             }
 
             if x == z2 - 1.0 {
-                visit_range(0.0, p / z2, -1.0);
+                self.for_each_in(index, area(0.0, p / z2, -1.0), placement, &mut visit);
             }
         }
+    }
+
+    /// Call `visit` with the handle and the normalized position of every item of zoom level `zoom`
+    /// in a bounding box, with the area that found it. `bbox` is `[min_lng, min_lat, max_lng,
+    /// max_lat]`, or `[min_x, min_y, max_x, max_y]` for the `Cartesian` coordinate system. A box
+    /// that crosses the antimeridian, with `min_lng` above `max_lng`, is searched as two areas, one
+    /// on each side.
+    ///
+    /// `placement` tells whether the caller moves clusters, as for `for_each_in_tile`.
+    pub(crate) fn for_each_in_bbox(
+        &self,
+        cluster_max_zoom: u8,
+        bbox: [f64; 4],
+        zoom: u8,
+        placement: Placement,
+        mut visit: impl FnMut(u32, [f64; 2], Area),
+    ) {
+        let index = self.tree_index(zoom, cluster_max_zoom);
+
+        // The position of an item in a bounding box is not relative to a tile
+        let area = |[min_x, min_y]: [f64; 2], [max_x, max_y]: [f64; 2]| Area {
+            bounds: Bounds {
+                min_x,
+                min_y,
+                max_x,
+                max_y,
+            },
+            origin_x: 0.0,
+        };
+
+        match &self.options.coordinate_system {
+            CoordinateSystem::Cartesian { range } => {
+                let bbox = area(
+                    range.normalize([bbox[0], bbox[1]]),
+                    range.normalize([bbox[2], bbox[3]]),
+                );
+
+                self.for_each_in(index, bbox, placement, &mut visit);
+            }
+            CoordinateSystem::LngLat => {
+                let wrap = |lng: f64| (((lng + 180.0) % 360.0) + 360.0) % 360.0 - 180.0;
+                let (mut min_lng, mut max_lng) = (wrap(bbox[0]), wrap(bbox[2]));
+
+                if bbox[2] == 180.0 {
+                    max_lng = 180.0;
+                }
+
+                if bbox[2] - bbox[0] >= 360.0 {
+                    min_lng = -180.0;
+                    max_lng = 180.0;
+                }
+
+                // The top of the area is the highest latitude
+                let [min_y, max_y] = [bbox[3], bbox[1]]
+                    .map(|lat| convert_latitude_to_spherical_mercator(lat.clamp(-90.0, 90.0)));
+                let [min_x, max_x] =
+                    [min_lng, max_lng].map(convert_longitude_to_spherical_mercator);
+
+                if min_lng > max_lng {
+                    let west = area([min_x, min_y], [1.0, max_y]);
+                    let east = area([0.0, min_y], [max_x, max_y]);
+
+                    self.for_each_in(index, west, placement, &mut visit);
+                    self.for_each_in(index, east, placement, &mut visit);
+                } else {
+                    let bbox = area([min_x, min_y], [max_x, max_y]);
+
+                    self.for_each_in(index, bbox, placement, &mut visit);
+                }
+            }
+        }
+    }
+
+    /// Call `visit` with the handle and the normalized position of every item of the zoom level at
+    /// `index` in `area`, and with the area. When `placement` moves clusters, it also finds the
+    /// clusters that can move into the area.
+    fn for_each_in(
+        &self,
+        index: usize,
+        area: Area,
+        placement: Placement,
+        visit: &mut impl FnMut(u32, [f64; 2], Area),
+    ) {
+        // A moved cluster is at most its spread from where the KD-tree has it
+        let reach = match placement {
+            Placement::StayInPlace => 0.0,
+            // Past the maximum zoom level there are only points, which do not move
+            Placement::MoveClusters if index > usize::from(self.options.max_zoom) => 0.0,
+            Placement::MoveClusters => self.reaches[index],
+        };
+        let Bounds {
+            min_x,
+            min_y,
+            max_x,
+            max_y,
+        } = area.bounds;
+
+        self.tree_range(
+            index,
+            [min_x, min_y, max_x, max_y],
+            reach,
+            |handle, position| visit(handle, position, area),
+        );
     }
 
     /// Get the position, on the grid of the tile extent, of a point that is normalized to the
@@ -1653,64 +1747,11 @@ impl<P> Debug for View<'_, P> {
 }
 
 impl<'a, P> View<'a, P> {
-    /// Retrieve clustered items within the specified bounding box and zoom level, like
-    /// `Supercluster::clusters`.
+    /// Retrieve the clusters, and the points that are not clustered, within a bounding box at a
+    /// zoom level, like `Supercluster::clusters`.
     #[must_use]
-    pub fn clusters(&self, bbox: [f64; 4], zoom: u8) -> Vec<Item<'a, P>> {
-        let mut items = vec![];
-
-        self.clusters_into(bbox, zoom, &mut items);
-
-        items
-    }
-
-    /// Add the clustered items within the bounding box at the zoom level to `items`.
-    fn clusters_into(&self, bbox: [f64; 4], zoom: u8, items: &mut Vec<Item<'a, P>>) {
-        let supercluster = self.supercluster;
-        let index = supercluster.tree_index(zoom, self.cluster_max_zoom);
-        let mut add =
-            |handle: u32, position: [f64; 2]| items.push(supercluster.item(handle, position));
-
-        match &supercluster.options.coordinate_system {
-            CoordinateSystem::Cartesian { range } => {
-                let [min_x, min_y] = range.normalize([bbox[0], bbox[1]]);
-                let [max_x, max_y] = range.normalize([bbox[2], bbox[3]]);
-
-                supercluster.tree_range(index, [min_x, min_y, max_x, max_y], 0.0, add)
-            }
-            CoordinateSystem::LngLat => {
-                let mut min_lng = ((((bbox[0] + 180.0) % 360.0) + 360.0) % 360.0) - 180.0;
-                let min_lat = bbox[1].clamp(-90.0, 90.0);
-                let mut max_lng = if bbox[2] == 180.0 {
-                    180.0
-                } else {
-                    ((((bbox[2] + 180.0) % 360.0) + 360.0) % 360.0) - 180.0
-                };
-                let max_lat = bbox[3].clamp(-90.0, 90.0);
-
-                if bbox[2] - bbox[0] >= 360.0 {
-                    min_lng = -180.0;
-                    max_lng = 180.0;
-                } else if min_lng > max_lng {
-                    self.clusters_into([min_lng, min_lat, 180.0, max_lat], zoom, items);
-                    self.clusters_into([-180.0, min_lat, max_lng, max_lat], zoom, items);
-
-                    return;
-                }
-
-                supercluster.tree_range(
-                    index,
-                    [
-                        convert_longitude_to_spherical_mercator(min_lng),
-                        convert_latitude_to_spherical_mercator(max_lat),
-                        convert_longitude_to_spherical_mercator(max_lng),
-                        convert_latitude_to_spherical_mercator(min_lat),
-                    ],
-                    0.0,
-                    &mut add,
-                )
-            }
-        }
+    pub fn clusters(&self, bbox: [f64; 4], zoom: u8) -> Vec<BboxItem<'a, P>> {
+        every_point_bbox(*self, bbox, zoom)
     }
 
     /// Retrieve the items of a tile, like `Supercluster::tile`.
@@ -1740,17 +1781,30 @@ pub(crate) fn tiles_per_axis(z: u8) -> f64 {
     2f64.powi(z as i32)
 }
 
-/// Whether the items of a tile stay where the KD-tree has them.
-pub(crate) enum TileItems {
-    /// Every item stays where it is, so the search of the tile and its buffer finds them all.
+/// Whether the items of a query stay where the KD-tree has them.
+#[derive(Clone, Copy)]
+pub(crate) enum Placement {
+    /// Every item stays where it is, so the search of an area finds them all.
     StayInPlace,
 
     /// A cluster moves to the center of some of its points, so the search also finds the clusters
-    /// that can move into the tile and its buffer.
+    /// that can move into an area.
     MoveClusters,
 }
 
-/// The normalized bounds of a tile and its buffer, edges included, as a KD-tree searches them.
+/// An area that a query searches: a tile and its buffer, a copy of the opposite edge across the
+/// antimeridian, or a bounding box.
+#[derive(Clone, Copy)]
+pub(crate) struct Area {
+    /// The normalized bounds of the area, edges included.
+    pub(crate) bounds: Bounds,
+
+    /// The X of the tile that the positions in a tile are relative to, which is a world width
+    /// away from the tile for a copy of the opposite edge. A bounding box does not use it.
+    pub(crate) origin_x: f64,
+}
+
+/// The normalized bounds of an area, edges included, as a KD-tree searches them.
 #[derive(Clone, Copy)]
 pub(crate) struct Bounds {
     /// The left edge.
@@ -2050,7 +2104,7 @@ mod tests {
         let cluster_id = supercluster
             .clusters([-180.0, -90.0, 180.0, 90.0], 0)
             .iter()
-            .find_map(|item| match item {
+            .find_map(|bbox_item| match bbox_item.item() {
                 Item::Cluster(cluster) => Some(cluster.id()),
                 Item::Point { .. } => None,
             })
@@ -2091,8 +2145,8 @@ mod tests {
 
         let found: Vec<_> = items
             .iter()
-            .filter_map(|item| match item {
-                Item::Point { index, point } => Some((*index, *point)),
+            .filter_map(|bbox_item| match bbox_item.item() {
+                Item::Point { index, point } => Some((index, point)),
                 Item::Cluster(_) => None,
             })
             .collect();
@@ -2131,7 +2185,7 @@ mod tests {
                 let count: usize = view
                     .clusters([-180.0, -90.0, 180.0, 90.0], zoom)
                     .iter()
-                    .map(get_point_count)
+                    .map(|bbox_item| get_point_count(&bbox_item.item()))
                     .sum();
 
                 assert_eq!(count, 500, "zoom level {zoom}");
@@ -2146,8 +2200,8 @@ mod tests {
         let mut clusters = 0;
 
         for zoom in 0..=6 {
-            for item in supercluster.clusters([-180.0, -90.0, 180.0, 90.0], zoom) {
-                let Item::Cluster(cluster) = item else {
+            for bbox_item in supercluster.clusters([-180.0, -90.0, 180.0, 90.0], zoom) {
+                let Item::Cluster(cluster) = bbox_item.item() else {
                     continue;
                 };
 
@@ -2327,7 +2381,7 @@ mod tests {
         let json = serde_json::to_string(&load_spread_points(10)).unwrap();
 
         // A reader of another version finds it before the fields it cannot read
-        assert!(json.starts_with(r#"{"version":2,"#));
+        assert!(json.starts_with(r#"{"version":1,"#));
     }
 
     #[test]
@@ -2470,8 +2524,8 @@ mod tests {
         let mut indexes: Vec<usize> = supercluster
             .clusters([-180.0, -90.0, 180.0, 90.0], 17)
             .iter()
-            .filter_map(|item| match item {
-                Item::Point { index, .. } => Some(*index),
+            .filter_map(|bbox_item| match bbox_item.item() {
+                Item::Point { index, .. } => Some(index),
                 Item::Cluster(_) => None,
             })
             .collect();
@@ -2637,8 +2691,8 @@ mod tests {
 
         // Every cluster of every zoom level is found by its ID, as the query returned it
         for zoom in 0..=16 {
-            for item in supercluster.clusters([-180.0, -90.0, 180.0, 90.0], zoom) {
-                if let Item::Cluster(cluster) = item {
+            for bbox_item in supercluster.clusters([-180.0, -90.0, 180.0, 90.0], zoom) {
+                if let Item::Cluster(cluster) = bbox_item.item() {
                     assert_eq!(supercluster.cluster(cluster.id()), Ok(cluster));
                 }
             }
@@ -2872,7 +2926,9 @@ mod tests {
         let items = supercluster.with_cluster_max_zoom(0).clusters(bbox, 1);
 
         assert_eq!(items.len(), 2);
-        assert!(items.iter().all(|item| matches!(item, Item::Point { .. })));
+        assert!(items
+            .iter()
+            .all(|bbox_item| matches!(bbox_item.item(), Item::Point { .. })));
     }
 
     #[test]
@@ -2895,7 +2951,7 @@ mod tests {
         let ids: Vec<_> = below
             .clusters(bbox, 3)
             .iter()
-            .filter_map(|item| match item {
+            .filter_map(|bbox_item| match bbox_item.item() {
                 Item::Cluster(cluster) => Some(cluster.id()),
                 Item::Point { .. } => None,
             })
@@ -2918,7 +2974,7 @@ mod tests {
 
         let centers: Vec<_> = items
             .iter()
-            .filter_map(|item| match item {
+            .filter_map(|bbox_item| match bbox_item.item() {
                 Item::Cluster(cluster) => Some(cluster.center()),
                 Item::Point { .. } => None,
             })

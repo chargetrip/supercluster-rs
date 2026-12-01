@@ -31,8 +31,8 @@ mod range;
 mod supercluster;
 
 /// Tile module.
-/// This module contains the items of a tile, the queries that build a tile, and the view whose
-/// queries keep only the points that pass a filter.
+/// This module contains the items of a tile and of a bounding box, the queries that build them,
+/// and the view whose queries keep only the points that pass a filter.
 mod tile;
 
 /// Filter module.

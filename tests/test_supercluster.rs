@@ -57,7 +57,7 @@ fn get_cluster_id(supercluster: &Supercluster<Feature>, zoom: u8, name: &str) ->
     let id = supercluster
         .clusters(WORLD, zoom)
         .into_iter()
-        .find_map(|item| match item {
+        .find_map(|bbox_item| match bbox_item.item() {
             Item::Cluster(cluster)
                 if supercluster
                     .leaves(cluster.id())
@@ -403,8 +403,8 @@ fn test_leaves_matches_point_count_and_children() {
 
     // Every zoom level that clusters, so every cluster is checked
     for zoom in 0..=16 {
-        for item in supercluster.clusters([-180.0, -90.0, 180.0, 90.0], zoom) {
-            if let Item::Cluster(cluster) = item {
+        for bbox_item in supercluster.clusters([-180.0, -90.0, 180.0, 90.0], zoom) {
+            if let Item::Cluster(cluster) = bbox_item.item() {
                 let leaves: Vec<&Feature> =
                     supercluster.leaves(cluster.id()).unwrap().iter().collect();
 
@@ -519,16 +519,19 @@ fn test_cartesian_coordinates() {
     let supercluster = Supercluster::load_features(options, data).unwrap();
 
     let clusters = supercluster.clusters([0.0, 0.0, 1000.0, 1000.0], 0);
-    let mut point_counts: Vec<usize> = clusters.iter().map(get_point_count).collect();
+    let mut point_counts: Vec<usize> = clusters
+        .iter()
+        .map(|bbox_item| get_point_count(&bbox_item.item()))
+        .collect();
 
     // The clusters of a zoom level come in no set order
     point_counts.sort_unstable();
     assert_eq!(point_counts, vec![1, 1, 3, 3]);
 
-    for item in &clusters {
-        let point_count = item.to_feature().property("point_count").cloned();
+    for bbox_item in &clusters {
+        let point_count = bbox_item.to_feature().property("point_count").cloned();
 
-        match item {
+        match bbox_item.item() {
             Item::Cluster(_) => assert_eq!(point_count, Some(3.into())),
             Item::Point { .. } => assert_eq!(point_count, None),
         }
@@ -560,5 +563,6 @@ fn test_tile_cartesian_axes_starting_apart() {
     // A bounding box in the units of the data finds the point in it only
     let items = supercluster.clusters([0.0, 500.0, 50.0, 550.0], 16);
 
-    assert!(matches!(items[..], [Item::Point { index: 0, .. }]));
+    assert_eq!(items.len(), 1);
+    assert!(matches!(items[0].item(), Item::Point { index: 0, .. }));
 }
