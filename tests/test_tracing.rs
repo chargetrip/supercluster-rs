@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use supercluster::{ClusterId, Options, Supercluster};
+use supercluster::{ClusterId, CoordinateSystem, DataRange, Options, Supercluster};
 use tracing::Level;
 use tracing_subscriber::fmt::MakeWriter;
 
@@ -84,6 +84,31 @@ fn test_load_reports_points_without_coordinates() {
     assert!(line.contains("points=3"));
     assert!(line.contains("left_out=1"));
     assert!(!output.contains("WARN"));
+}
+
+#[test]
+fn test_load_reports_points_with_coordinates_that_overflow_the_range() {
+    let buffer = Buffer::default();
+    let range = DataRange::new(0.0, 0.0, 1e-300, 1e-300);
+    let options = Options::builder()
+        .coordinate_system(CoordinateSystem::Cartesian { range })
+        .build()
+        .unwrap();
+
+    // 1e10 is finite, but divided by the size of the range it is not
+    with_subscriber(&buffer, || {
+        Supercluster::load(options, vec![[0.0, 0.0], [1e10, 0.0]], |point| Some(*point)).unwrap();
+    });
+
+    let output = buffer.output();
+    let line = get_line(
+        &output,
+        "Points with coordinates that overflow the range are left out",
+    );
+
+    assert!(line.contains("WARN"));
+    assert!(line.contains("overflowing=1"));
+    assert!(!output.contains("not finite numbers"));
 }
 
 #[test]

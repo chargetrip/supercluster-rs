@@ -115,30 +115,6 @@ mod tests {
     }
 
     #[test]
-    fn test_data_range() {
-        // 110 wide and 70 high, so both axes scale by 110
-        let data_range = DataRange::new(-10.0, -20.0, 100.0, 50.0);
-
-        assert_eq!(data_range.normalize([-10.0, -20.0]), [0.0, 0.0]);
-        assert_eq!(data_range.normalize([45.0, 35.0]), [0.5, 0.5]);
-        assert_eq!(data_range.normalize([100.0, 90.0]), [1.0, 1.0]);
-
-        assert_eq!(data_range.denormalize([0.0, 0.0]), [-10.0, -20.0]);
-        assert_eq!(data_range.denormalize([0.5, 0.5]), [45.0, 35.0]);
-        assert_eq!(data_range.denormalize([1.0, 1.0]), [100.0, 90.0]);
-    }
-
-    #[test]
-    fn test_data_range_with_axes_far_apart() {
-        // Each axis starts at its own minimum, so data far from the origin on one axis still fills
-        // the range along its longer axis
-        let data_range = DataRange::new(0.0, 500.0, 100.0, 600.0);
-
-        assert_eq!(data_range.normalize([0.0, 500.0]), [0.0, 0.0]);
-        assert_eq!(data_range.normalize([100.0, 600.0]), [1.0, 1.0]);
-    }
-
-    #[test]
     fn test_is_valid() {
         assert!(DataRange::default().is_valid());
 

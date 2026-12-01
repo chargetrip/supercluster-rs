@@ -44,7 +44,7 @@ pub struct Options {
 
     /// Size of the KD-tree leaf node, affects performance.
     /// The default value is 64.
-    pub(crate) node_size: usize,
+    pub(crate) node_size: u32,
 
     /// Type of coordinate system for clustering.
     /// The default value is `CoordinateSystem::LngLat`.
@@ -106,7 +106,7 @@ impl Options {
 
     /// Get the number of points in a leaf of the KD-tree.
     #[must_use]
-    pub fn node_size(&self) -> usize {
+    pub fn node_size(&self) -> u32 {
         self.node_size
     }
 
@@ -155,7 +155,7 @@ pub struct OptionsBuilder {
     extent: Option<u32>,
 
     /// Size of the KD-tree leaf node.
-    node_size: Option<usize>,
+    node_size: Option<u32>,
 
     /// Type of coordinate system for clustering.
     coordinate_system: Option<CoordinateSystem>,
@@ -205,7 +205,7 @@ impl OptionsBuilder {
     /// Set the number of points in a leaf of the KD-tree, which affects speed. The default is 64,
     /// and `build` rejects 0.
     #[must_use]
-    pub fn node_size(mut self, node_size: usize) -> Self {
+    pub fn node_size(mut self, node_size: u32) -> Self {
         self.node_size = Some(node_size);
         self
     }

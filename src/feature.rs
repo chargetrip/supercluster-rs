@@ -24,10 +24,13 @@ impl<P: Borrow<Feature>> Supercluster<P> {
     /// an `Arc<Feature>`, so the supercluster does not hold a copy of it. When Rust cannot tell the
     /// type of the list, for example from `serde_json::from_str` or `collect`, name it, as in
     /// `Vec<Feature>`.
+    ///
     /// A feature with a point geometry is clustered by its longitude and latitude, or by its X and
     /// Y values with the `Cartesian` coordinate system. A third value, the altitude, is ignored.
-    /// Any other feature, and a point whose coordinates are not finite numbers, is left out of the
-    /// clustering.
+    /// Any other feature is left out of the clustering, and so is a point whose coordinates are not
+    /// finite numbers or overflow the range of `Cartesian`. A longitude outside `[-180, 180]` wraps
+    /// around the world and a latitude outside `[-90, 90]` is clamped to the poles, but the
+    /// features come back as they were loaded.
     ///
     /// # Errors
     ///
@@ -127,9 +130,9 @@ impl<P: Borrow<Feature>> Item<'_, P> {
 }
 
 impl<P: Borrow<Feature>> BboxItem<'_, P> {
-    /// Convert the item into a GeoJSON feature: the point as it was loaded, or the cluster at its
-    /// center, with `count` as its `point_count`. In a filtered query, the center and the count
-    /// are the ones of the points that pass.
+    /// Convert the item into a GeoJSON feature: the point as it was loaded, even when its longitude
+    /// wrapped, or the cluster at its center, with `count` as its `point_count`. In a filtered
+    /// query, the center and the count are the ones of the points that pass.
     #[must_use]
     pub fn to_feature(&self) -> Feature {
         match self.item() {

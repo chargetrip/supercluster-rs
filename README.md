@@ -64,7 +64,7 @@ cargo add supercluster@4.0.0-alpha.9 --features geojson
 | --- | --- |
 | `geojson` | Load [GeoJSON features](https://docs.rs/geojson) with `load_features`, and turn tiles, clusters and points back into GeoJSON. |
 | `serde` | Save and read back the options and a loaded supercluster. Reading checks the data, so queries cannot panic on it. With `serde_json`, enable its `float_roundtrip` feature. |
-| `tracing` | Events of each load through the [`tracing` crate](https://docs.rs/tracing), or as `log` records: a summary at the `debug` level, events for each zoom level and KD-tree at the `trace` level, and a warning for coordinates that are not finite numbers. Queries report nothing. |
+| `tracing` | Events of each load through the [`tracing` crate](https://docs.rs/tracing), or as `log` records: a summary at the `debug` level, events for each zoom level and KD-tree at the `trace` level, and warnings for coordinates that are not finite numbers or overflow the range. Queries report nothing. |
 
 ## Cluster your points
 
@@ -418,7 +418,7 @@ The `geojson` feature takes `geojson` 1.0 instead of 0.24. If your code uses `ge
 
 ### Options
 
-`SuperclusterOptions` is now `Options`, and `SuperclusterError` is now `Error`, which is not `Eq`. Build the options with `Options::builder()`, or take the defaults. `build()` returns a `Result` and rejects values it cannot use, and so does deserializing them. Options that serde reads can leave out fields, which take their defaults, and a field it does not know is an error. The fields are private, so read them with the methods of the same names, such as `options.max_zoom()`. `min_points` is a `u32` instead of a `u8`, and `extent` a `u32` instead of an `f64`, so write `512` instead of `512.0` in options that serde reads.
+`SuperclusterOptions` is now `Options`, and `SuperclusterError` is now `Error`, which is not `Eq`. Build the options with `Options::builder()`, or take the defaults. `build()` returns a `Result` and rejects values it cannot use, and so does deserializing them. Options that serde reads can leave out fields, which take their defaults, and a field it does not know is an error. The fields are private, so read them with the methods of the same names, such as `options.max_zoom()`. `min_points` is a `u32` instead of a `u8`, `node_size` a `u32` instead of a `usize`, and `extent` a `u32` instead of an `f64`, so write `512` instead of `512.0` in options that serde reads.
 
 ```rust,ignore
 // Version 3
@@ -496,6 +496,8 @@ let zoom: u8 = supercluster.cluster_expansion_zoom(cluster_id)?;
 - `cluster_expansion_zoom` returns a `u8`, like the other zoom levels, and an error for an unknown cluster.
 - `children`, `leaves` and `cluster_expansion_zoom` give `ClusterNotFound` for an unknown cluster. `TreeNotFound` and `TileNotFound` are gone.
 - `tile` does not show items from the opposite edge of the data on the first and last tile for the `Cartesian` coordinate system. `LngLat` still does.
+- `clusters` holds the points at both 180 and -180 when the box has an edge on the antimeridian, such as 180, -180 or 540. Version 3 held the points at one end only, and gave the whole world for `[180.0, -90.0, 180.0, 90.0]`.
+- A point loaded with a longitude outside [-180, 180] wraps around the world, so a point at 190 is at -170, and a latitude outside [-90, 90] is clamped to the poles. Version 3 placed such a longitude past the edge of the world, where `get_clusters` did not find it, and folded such a latitude back, so 100 was at 80.
 
 ### Typed results and GeoJSON
 
@@ -588,7 +590,7 @@ use supercluster::Supercluster;
 
 ### Logging
 
-The `tracing` feature reports a summary per load at the `debug` level, with fields such as the number of points, events for each zoom level and KD-tree at the `trace` level, and a warning for coordinates that are not finite numbers. It never reports queries, where version 3 logged every query.
+The `tracing` feature reports a summary per load at the `debug` level, with fields such as the number of points, events for each zoom level and KD-tree at the `trace` level, and warnings for coordinates that are not finite numbers or overflow the range. It never reports queries, where version 3 logged every query.
 
 ### New in version 4
 

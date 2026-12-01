@@ -243,8 +243,8 @@ impl CoordinateSystem {
         match self {
             CoordinateSystem::Cartesian { range } => range.normalize([x, y]),
             CoordinateSystem::LngLat => [
-                convert_longitude_to_spherical_mercator(x),
-                convert_latitude_to_spherical_mercator(y),
+                convert_longitude_to_spherical_mercator(wrap_longitude(x)),
+                convert_latitude_to_spherical_mercator(y.clamp(-90.0, 90.0)),
             ],
         }
     }
@@ -447,9 +447,9 @@ mod format {
     use super::{Clusters, Handle, Supercluster};
     use crate::{kdbush::KDBush, sums::Positions, Options};
 
-    /// The version of the format. Raise it with every change to what a supercluster writes, except
-    /// type names.
-    const VERSION: u32 = 1;
+    /// The version of the format. Raise it once per release when a field or the meaning of a value
+    /// changed since the last release. Type names are not part of the format.
+    const VERSION: u32 = 2;
 
     /// The version of the format, which writes `VERSION` and reads only `VERSION`.
     struct Version;
@@ -582,8 +582,9 @@ mod format {
 
     impl<P> Supercluster<P> {
         /// Find what keeps the data from holding together, the way `load` builds it, where a query
-        /// would index past it or loop. It does not check where the items are or how they cluster,
-        /// which a query does not depend on.
+        /// would index past it, loop or give a cluster two centers. It checks that the trees put
+        /// each cluster at its center in the table, but not where the points are or how they
+        /// cluster, which a query does not depend on.
         fn inconsistency(&self) -> Option<&'static str> {
             let points = self.points.len();
             let clustered = self.positions.len();
@@ -628,6 +629,20 @@ mod format {
                 }
             }
 
+            // The positions of the points come from the tree of the points, so a point it lists
+            // twice would be in two places, and the point it leaves out nowhere
+            let mut listed = vec![false; clustered];
+
+            for &handle in &self.point_tree.ids {
+                if let Handle::Point(point) = self.handle(handle) {
+                    if listed[point] {
+                        return Some("the KD-tree of the points does not hold every point once");
+                    }
+
+                    listed[point] = true;
+                }
+            }
+
             // The number of clusters is the length of their point counts, and every cluster has
             // one start of its children, followed by the end of the children of the last one
             if [
@@ -646,6 +661,23 @@ mod format {
                     != Some(clusters.children.len())
             {
                 return Some("the table of clusters is not valid");
+            }
+
+            // A query finds a cluster by its position in a tree and reports its center from the
+            // table, so the two are the same
+            let misplaced = self
+                .trees
+                .iter()
+                .flat_map(|tree| tree.ids.iter().zip(&tree.coords))
+                .any(|(&handle, position)| {
+                    matches!(
+                        self.handle(handle),
+                        Handle::Cluster(cluster) if clusters.positions[cluster] != *position
+                    )
+                });
+
+            if misplaced {
+                return Some("a cluster is not where the table of clusters puts it");
             }
 
             for cluster in 0..count {
@@ -697,7 +729,11 @@ impl<P> Supercluster<P> {
     ///
     /// `get_coordinates` returns the coordinates of a point in the coordinate system of the options,
     /// the longitude and latitude for `LngLat`. It runs once for every point, in order. A point that
-    /// gets `None`, or coordinates that are not finite numbers, is left out of the clustering.
+    /// gets `None`, or coordinates that are not finite numbers or overflow the range of `Cartesian`,
+    /// is left out of the clustering. A longitude outside `[-180, 180]` wraps around the world, so a
+    /// point at 190 is at -170, and a latitude outside `[-90, 90]` is clamped to the poles. Only
+    /// where the point is clustered changes: `Item::Point` and `to_feature` give the point as it was
+    /// loaded.
     ///
     /// The points move into leaf order, where the points of a cluster are next to each other.
     /// `Item::Point` keeps the index of a point in the list that was loaded.
@@ -808,8 +844,31 @@ impl<P> Supercluster<P> {
 
     /// Retrieve the clusters, and the points that are not clustered, within a bounding box at a
     /// zoom level. `bbox` is `[min_lng, min_lat, max_lng, max_lat]`, or `[min_x, min_y, max_x,
-    /// max_y]` for the `Cartesian` coordinate system. A box that crosses the antimeridian, with
-    /// `min_lng` above `max_lng`, holds both sides.
+    /// max_y]` for the `Cartesian` coordinate system.
+    ///
+    /// For `LngLat`:
+    ///
+    /// 1. The box runs east from `min_lng` to `max_lng`.
+    /// 2. Longitudes wrap, so 540 is 180. Latitudes are clamped to the poles, and a box with
+    ///    `min_lat` above `max_lat` holds nothing. Beyond about 85.05 degrees north or south, all
+    ///    latitudes are on the edge of the map, so a box that reaches past it holds every point
+    ///    there.
+    /// 3. 180 and -180 are the same meridian, the antimeridian, so an edge there holds the points
+    ///    at both. Clustering does not reach across it, so points on either side of it stay in
+    ///    separate clusters.
+    /// 4. A box at least 360 degrees wide, or with an infinite edge, holds the whole world. A box
+    ///    with a NaN edge holds nothing.
+    /// 5. Rounding does not change the result: it does not shrink a box, return an item twice or
+    ///    leave out one end of the antimeridian.
+    ///
+    /// For example, from pole to pole:
+    ///
+    /// - `[-180.0, -90.0, 180.0, 90.0]` or `[0.0, -90.0, 360.0, 90.0]`: the whole world.
+    /// - `[170.0, -90.0, -170.0, 90.0]` or `[530.0, -90.0, 550.0, 90.0]`: 170 to -170.
+    /// - `[90.0, -90.0, 180.0, 90.0]`: 90 to 180, and the points at -180.
+    /// - `[180.0, -90.0, 180.0, 90.0]`, `[-180.0, -90.0, -180.0, 90.0]` or
+    ///   `[540.0, -90.0, 180.0, 90.0]`: the points at 180 and -180.
+    /// - `[180.0, -90.0, -180.0, 90.0]`: the same, as the box is 0 degrees wide.
     ///
     /// The items come in no set order. The same query on the same supercluster returns them in the
     /// same order, but a minor release may change it, so sort them if you need an order.
@@ -964,6 +1023,11 @@ impl<P> Supercluster<P> {
             Handle::Cluster(cluster) if cluster < self.clusters.len() => Ok(cluster),
             _ => Err(Error::ClusterNotFound),
         }
+    }
+
+    /// Get the number of points in a leaf of the KD-trees, as the KD-trees take it.
+    fn node_size(&self) -> usize {
+        self.options.node_size as usize
     }
 
     /// Decode a handle of a KD-tree into the point or the cluster it refers to.
@@ -1128,7 +1192,7 @@ impl<P> Supercluster<P> {
         reach: f64,
         mut visit: impl FnMut(u32, [f64; 2]),
     ) {
-        let node_size = self.options.node_size;
+        let node_size = self.node_size();
         let points = &self.point_tree;
 
         // Past the maximum zoom level there are no clusters, and every point shows, so the search
@@ -1209,9 +1273,10 @@ impl<P> Supercluster<P> {
 
     /// Call `visit` with the handle and the normalized position of every item of zoom level `zoom`
     /// in a bounding box, with the area that found it. `bbox` is `[min_lng, min_lat, max_lng,
-    /// max_lat]`, or `[min_x, min_y, max_x, max_y]` for the `Cartesian` coordinate system. A box
-    /// that crosses the antimeridian, with `min_lng` above `max_lng`, is searched as two areas, one
-    /// on each side.
+    /// max_lat]`, or `[min_x, min_y, max_x, max_y]` for the `Cartesian` coordinate system, read
+    /// as `Supercluster::clusters` describes. A box that crosses the antimeridian is searched as
+    /// two areas, one on each side. So is a box with an edge on the antimeridian, because the trees
+    /// keep the points at 180 and -180 at opposite ends.
     ///
     /// `placement` tells whether the caller moves clusters, as for `for_each_in_tile`.
     pub(crate) fn for_each_in_bbox(
@@ -1245,17 +1310,27 @@ impl<P> Supercluster<P> {
                 self.for_each_in(index, bbox, placement, &mut visit);
             }
             CoordinateSystem::LngLat => {
-                let wrap = |lng: f64| (((lng + 180.0) % 360.0) + 360.0) % 360.0 - 180.0;
-                let (mut min_lng, mut max_lng) = (wrap(bbox[0]), wrap(bbox[2]));
-
-                if bbox[2] == 180.0 {
-                    max_lng = 180.0;
+                // A NaN edge holds nothing, even next to an infinite one, and so does a box upside
+                // down, which the edge of the map would otherwise turn into a line
+                if bbox[0].is_nan() || bbox[2].is_nan() || bbox[1] > bbox[3] {
+                    return;
                 }
 
-                if bbox[2] - bbox[0] >= 360.0 {
-                    min_lng = -180.0;
-                    max_lng = 180.0;
+                // The edges wrap like the points, so an edge converts to the X of a point on it
+                let [mut min_lng, mut max_lng] = [bbox[0], bbox[2]].map(wrap_longitude);
+
+                // The trees keep the points at 180 and -180 at opposite ends of the world. An edge
+                // on the antimeridian makes the box cross it, so both ends are searched
+                if min_lng == -180.0 {
+                    min_lng = 180.0;
                 }
+
+                if max_lng == 180.0 {
+                    max_lng = -180.0;
+                }
+
+                let crosses = max_lng < min_lng;
+                let width = bbox[2] - bbox[0];
 
                 // The top of the area is the highest latitude
                 let [min_y, max_y] = [bbox[3], bbox[1]]
@@ -1263,7 +1338,16 @@ impl<P> Supercluster<P> {
                 let [min_x, max_x] =
                     [min_lng, max_lng].map(convert_longitude_to_spherical_mercator);
 
-                if min_lng > max_lng {
+                // A box 360 degrees wide holds the world, and so does one with an infinite edge,
+                // or one whose two sides meet by rounding. One search finds nothing twice. Huge
+                // edges can overflow the width to infinity, so the edges are checked instead
+                let infinite = bbox[0].is_infinite() || bbox[2].is_infinite();
+
+                if width >= 360.0 || infinite || (crosses && max_x >= min_x) {
+                    let world = area([0.0, min_y], [1.0, max_y]);
+
+                    self.for_each_in(index, world, placement, &mut visit);
+                } else if crosses {
                     let west = area([min_x, min_y], [1.0, max_y]);
                     let east = area([0.0, min_y], [max_x, max_y]);
 
@@ -1273,6 +1357,14 @@ impl<P> Supercluster<P> {
                     let bbox = area([min_x, min_y], [max_x, max_y]);
 
                     self.for_each_in(index, bbox, placement, &mut visit);
+
+                    // An east edge that rounds onto the antimeridian also holds the points at -180.
+                    // A west edge never rounds onto it, as X is finer near 0
+                    if max_x >= 1.0 {
+                        let west_end = area([0.0, min_y], [0.0, max_y]);
+
+                        self.for_each_in(index, west_end, placement, &mut visit);
+                    }
                 }
             }
         }
@@ -1351,14 +1443,14 @@ impl<P> Supercluster<P> {
     {
         let min_zoom = self.options.min_zoom;
         let max_zoom = self.options.max_zoom;
-        let node_size = self.options.node_size;
+        let node_size = self.node_size();
 
         // The points that are clustered, in the order they were loaded
         let mut entries = Vec::with_capacity(self.points.len());
 
-        // The points that have coordinates, which are not finite numbers
+        // The points that have coordinates, which are not finite numbers or overflow the range
         #[cfg(feature = "tracing")]
-        let mut not_finite = 0;
+        let (mut not_finite, mut overflowing) = (0, 0);
 
         for (index, point) in self.points.iter().enumerate() {
             let Some(coordinates) = get_coordinates(point) else {
@@ -1367,8 +1459,11 @@ impl<P> Supercluster<P> {
 
             let position = self.options.coordinate_system.normalize(coordinates);
 
-            // A value that is not a finite number would break the sorting of the KD-tree
-            if position.iter().all(|value| value.is_finite()) {
+            // A value that is not a finite number would break the sorting of the KD-tree. The
+            // coordinates are checked too, as clamping would turn an infinite latitude into a pole
+            let finite = coordinates.iter().all(|value| value.is_finite());
+
+            if finite && position.iter().all(|value| value.is_finite()) {
                 entries.push(Entry {
                     position,
                     handle: index as u32,
@@ -1376,7 +1471,9 @@ impl<P> Supercluster<P> {
                 });
             } else {
                 #[cfg(feature = "tracing")]
-                {
+                if finite {
+                    overflowing += 1;
+                } else {
                     not_finite += 1;
                 }
             }
@@ -1389,6 +1486,15 @@ impl<P> Supercluster<P> {
             tracing::warn!(
                 not_finite,
                 "Points with coordinates that are not finite numbers are left out"
+            );
+        }
+
+        // Finite coordinates overflow only far outside the range of `Cartesian`
+        #[cfg(feature = "tracing")]
+        if overflowing > 0 {
+            tracing::warn!(
+                overflowing,
+                "Points with coordinates that overflow the range are left out"
             );
         }
 
@@ -1501,7 +1607,7 @@ impl<P> Supercluster<P> {
             }
         }
 
-        let node_size = self.options.node_size;
+        let node_size = self.node_size();
         let mut shown_from: Vec<u8> = self
             .point_tree
             .ids
@@ -1547,7 +1653,7 @@ impl<P> Supercluster<P> {
 
             let [x, y] = entry.position;
 
-            tree.within_into(self.options.node_size, x, y, r, &mut stack, &mut neighbors);
+            tree.within_into(self.node_size(), x, y, r, &mut stack, &mut neighbors);
 
             // Count the points of the neighbors that no other item took yet
             let point_count = entry.point_count
@@ -1866,6 +1972,24 @@ fn spread_length(spread: u8, step: f64) -> f64 {
     f64::from(spread) * step + SPREAD_PADDING
 }
 
+/// Wrap a longitude into [-180, 180] without rounding. A longitude already in it, or one that is
+/// not finite, stays as it is, and the remainder and one step of 360 are exact.
+fn wrap_longitude(lng: f64) -> f64 {
+    if !lng.is_finite() || (-180.0..=180.0).contains(&lng) {
+        return lng;
+    }
+
+    let lng = lng % 360.0;
+
+    if lng > 180.0 {
+        lng - 360.0
+    } else if lng < -180.0 {
+        lng + 360.0
+    } else {
+        lng
+    }
+}
+
 /// Convert longitude to spherical mercator in the [0..1] range.
 fn convert_longitude_to_spherical_mercator(lng: f64) -> f64 {
     lng / 360.0 + 0.5
@@ -2009,7 +2133,7 @@ mod tests {
 
         // A node size past the number of points makes every KD-tree a single leaf, which must not
         // allocate by the node size, and finds the same clusters
-        for node_size in [1_000_000_000, usize::MAX] {
+        for node_size in [1_000_000_000, u32::MAX] {
             let options = Options::builder().node_size(node_size).build().unwrap();
             let supercluster =
                 Supercluster::load(options, points.clone(), |point| Some(*point)).unwrap();
@@ -2381,7 +2505,7 @@ mod tests {
         let json = serde_json::to_string(&load_spread_points(10)).unwrap();
 
         // A reader of another version finds it before the fields it cannot read
-        assert!(json.starts_with(r#"{"version":1,"#));
+        assert!(json.starts_with(r#"{"version":2,"#));
     }
 
     #[test]
@@ -2410,7 +2534,7 @@ mod tests {
 
         // Tree 0 holds the clusters of zoom level 0, which hold all 300 points, so handle 300 is a
         // cluster
-        let changes: [(Change, &str); 14] = [
+        let changes: [(Change, &str); 16] = [
             (
                 |json| json["indexes"].as_array_mut().unwrap().truncate(10),
                 "the indexes do not match the points",
@@ -2462,6 +2586,14 @@ mod tests {
                     json["point_tree"]["coords"].as_array_mut().unwrap().pop();
                 },
                 "a KD-tree is not valid or refers to an item that does not exist",
+            ),
+            (
+                |json| json["point_tree"]["ids"][1] = json["point_tree"]["ids"][0].clone(),
+                "the KD-tree of the points does not hold every point once",
+            ),
+            (
+                |json| json["trees"][0]["coords"][0] = serde_json::json!([0.25, 0.25]),
+                "a cluster is not where the table of clusters puts it",
             ),
             (
                 |json| {
@@ -2965,6 +3097,226 @@ mod tests {
                 at.cluster_expansion_zoom(id)
             );
         }
+    }
+
+    #[test]
+    fn test_clusters_on_the_antimeridian() {
+        // Points along the equator, far apart enough to stand alone on zoom level 16
+        let points = vec![
+            [-180.0, 0.0],
+            [-90.0, 0.0],
+            [0.0, 0.0],
+            [90.0, 0.0],
+            [180.0, 0.0],
+        ];
+        let supercluster =
+            Supercluster::load(Options::default(), points, |point| Some(*point)).unwrap();
+        let indexes = |bbox| {
+            let mut indexes: Vec<usize> = supercluster
+                .clusters(bbox, 16)
+                .iter()
+                .filter_map(|bbox_item| match bbox_item.item() {
+                    Item::Point { index, .. } => Some(index),
+                    Item::Cluster(_) => None,
+                })
+                .collect();
+
+            indexes.sort_unstable();
+            indexes
+        };
+
+        // A line on the antimeridian, however it is written, holds the points at both ends
+        assert_eq!(indexes([180.0, -10.0, 180.0, 10.0]), [0, 4]);
+        assert_eq!(indexes([-180.0, -10.0, -180.0, 10.0]), [0, 4]);
+        assert_eq!(indexes([540.0, -10.0, 540.0, 10.0]), [0, 4]);
+        assert_eq!(indexes([540.0, -10.0, 180.0, 10.0]), [0, 4]);
+
+        // So does a box with either edge on the antimeridian
+        assert_eq!(indexes([180.0, -10.0, -90.0, 10.0]), [0, 1, 4]);
+        assert_eq!(indexes([-180.0, -10.0, -90.0, 10.0]), [0, 1, 4]);
+        assert_eq!(indexes([90.0, -10.0, 180.0, 10.0]), [0, 3, 4]);
+        assert_eq!(indexes([90.0, -10.0, -180.0, 10.0]), [0, 3, 4]);
+
+        // A box that runs east from 180 to -180 is 0 degrees wide
+        assert_eq!(indexes([180.0, -10.0, -180.0, 10.0]), [0, 4]);
+
+        // A box across the antimeridian holds both sides, however its longitudes are written
+        assert_eq!(indexes([170.0, -10.0, -170.0, 10.0]), [0, 4]);
+        assert_eq!(indexes([530.0, -10.0, 550.0, 10.0]), [0, 4]);
+
+        // A box 360 degrees wide holds the world
+        assert_eq!(indexes([-180.0, -10.0, 180.0, 10.0]), [0, 1, 2, 3, 4]);
+        assert_eq!(indexes([0.0, -10.0, 360.0, 10.0]), [0, 1, 2, 3, 4]);
+
+        // A box a rounding error short of 360 degrees holds every point
+        assert_eq!(
+            indexes([10.0, -10.0, 369.99999999999994, 10.0]),
+            [0, 1, 2, 3, 4]
+        );
+        assert_eq!(
+            indexes([10.000000000000002, -10.0, 10.0, 10.0]),
+            [0, 1, 2, 3, 4]
+        );
+
+        // A box with a NaN edge holds nothing, and one with an infinite edge holds the world
+        assert!(indexes([f64::NAN, -10.0, 0.0, 10.0]).is_empty());
+        assert!(indexes([f64::NAN, -10.0, f64::INFINITY, 10.0]).is_empty());
+        assert_eq!(
+            indexes([f64::NEG_INFINITY, -10.0, f64::INFINITY, 10.0]),
+            [0, 1, 2, 3, 4]
+        );
+        assert_eq!(indexes([f64::INFINITY, -10.0, 0.0, 10.0]), [0, 1, 2, 3, 4]);
+        assert_eq!(
+            indexes([0.0, -10.0, f64::NEG_INFINITY, 10.0]),
+            [0, 1, 2, 3, 4]
+        );
+        assert_eq!(
+            indexes([f64::INFINITY, -10.0, f64::INFINITY, 10.0]),
+            [0, 1, 2, 3, 4]
+        );
+
+        // A box whose east end rounds onto the antimeridian holds the points at both ends
+        assert_eq!(indexes([170.0, -10.0, 179.99999999999997, 10.0]), [0, 4]);
+
+        // A box whose east end rounds up to its west edge holds every point once
+        assert_eq!(
+            indexes([-180.0, -10.0, 179.99999999999994, 10.0]),
+            [0, 1, 2, 3, 4]
+        );
+    }
+
+    #[test]
+    fn test_clusters_on_whole_degree_edges() {
+        // A point at every whole degree, far enough apart to stand alone on zoom level 16
+        let points: Vec<[f64; 2]> = (-180..=180).map(|lng| [f64::from(lng), 0.0]).collect();
+        let supercluster =
+            Supercluster::load(Options::default(), points, |point| Some(*point)).unwrap();
+
+        // Every edge from -540 to 540 in steps of 10, against an exact model: a box runs east from
+        // its west edge, so a point is in it when it is no further east of that edge than the
+        // east edge is, and a box 360 degrees wide holds the world
+        let edges: Vec<i64> = (-540..=540).step_by(10).collect();
+
+        for &west in &edges {
+            for &east in &edges {
+                let width = (east - west).rem_euclid(360);
+                let expected: Vec<usize> = (-180..=180_i64)
+                    .enumerate()
+                    .filter(|&(_, lng)| east - west >= 360 || (lng - west).rem_euclid(360) <= width)
+                    .map(|(index, _)| index)
+                    .collect();
+                let mut indexes: Vec<usize> = supercluster
+                    .clusters([west as f64, -10.0, east as f64, 10.0], 16)
+                    .iter()
+                    .filter_map(|bbox_item| match bbox_item.item() {
+                        Item::Point { index, .. } => Some(index),
+                        Item::Cluster(_) => None,
+                    })
+                    .collect();
+
+                indexes.sort_unstable();
+                assert_eq!(indexes, expected, "[{west}, {east}]");
+            }
+        }
+    }
+
+    #[test]
+    fn test_clusters_keeps_points_on_the_edges() {
+        let points = vec![[-94.333, 0.0], [15.923, 0.0], [-46.816, 0.0], [37.411, 0.0]];
+        let supercluster =
+            Supercluster::load(Options::default(), points, |point| Some(*point)).unwrap();
+        let count = |bbox| supercluster.clusters(bbox, 16).len();
+
+        assert_eq!(count([-94.333, -10.0, 15.923, 10.0]), 3);
+        assert_eq!(count([-46.816, -10.0, 37.411, 10.0]), 3);
+    }
+
+    #[test]
+    fn test_load_wraps_longitudes() {
+        // 190 is -170, -540 is -180, on the antimeridian, and an infinite longitude is left out
+        let points = vec![[190.0, 0.0], [-540.0, 0.0], [f64::INFINITY, 0.0]];
+        let supercluster =
+            Supercluster::load(Options::default(), points, |point| Some(*point)).unwrap();
+        let indexes = |bbox| {
+            let mut indexes: Vec<usize> = supercluster
+                .clusters(bbox, 16)
+                .iter()
+                .filter_map(|bbox_item| match bbox_item.item() {
+                    Item::Point { index, .. } => Some(index),
+                    Item::Cluster(_) => None,
+                })
+                .collect();
+
+            indexes.sort_unstable();
+            indexes
+        };
+
+        assert_eq!(indexes([-175.0, -10.0, -165.0, 10.0]), [0]);
+        assert_eq!(indexes([180.0, -10.0, 180.0, 10.0]), [1]);
+        assert_eq!(indexes([-180.0, -10.0, 180.0, 10.0]), [0, 1]);
+    }
+
+    #[test]
+    fn test_clusters_near_the_poles() {
+        let points = vec![[0.0, 89.0], [10.0, 86.0], [20.0, 50.0]];
+        let supercluster =
+            Supercluster::load(Options::default(), points, |point| Some(*point)).unwrap();
+        let indexes = |bbox| {
+            let mut indexes: Vec<usize> = supercluster
+                .clusters(bbox, 16)
+                .iter()
+                .filter_map(|bbox_item| match bbox_item.item() {
+                    Item::Point { index, .. } => Some(index),
+                    Item::Cluster(_) => None,
+                })
+                .collect();
+
+            indexes.sort_unstable();
+            indexes
+        };
+
+        // A box upside down holds nothing, even beyond the edge of the map
+        assert!(indexes([-180.0, 88.0, 180.0, 86.0]).is_empty());
+        assert!(indexes([-180.0, 95.0, 180.0, 91.0]).is_empty());
+
+        // Beyond about 85.05, every point is on the edge of the map
+        assert_eq!(indexes([-180.0, 87.0, 180.0, 88.0]), [0, 1]);
+        assert_eq!(indexes([-180.0, 40.0, 180.0, 60.0]), [2]);
+    }
+
+    #[test]
+    fn test_load_clamps_latitudes() {
+        // 100 is clamped to the north pole, and an infinite latitude is left out
+        let points = vec![[0.0, 100.0], [0.0, f64::INFINITY]];
+        let supercluster =
+            Supercluster::load(Options::default(), points, |point| Some(*point)).unwrap();
+
+        assert!(supercluster
+            .clusters([-10.0, 75.0, 10.0, 85.0], 16)
+            .is_empty());
+
+        let items = supercluster.clusters([-10.0, 85.0, 10.0, 90.0], 16);
+
+        assert_eq!(items.len(), 1);
+        assert!(matches!(items[0].item(), Item::Point { index: 0, .. }));
+    }
+
+    #[test]
+    fn test_clusters_with_large_longitudes() {
+        // 1e17 wraps to -80 and 1e17 + 100 rounds to 1e17 + 96, so the box runs from -80 to 16
+        let points = vec![[-82.0, 0.0], [0.0, 0.0]];
+        let supercluster =
+            Supercluster::load(Options::default(), points, |point| Some(*point)).unwrap();
+        let items = supercluster.clusters([1e17, -10.0, 1e17 + 100.0, 10.0], 16);
+
+        assert_eq!(items.len(), 1);
+        assert!(matches!(items[0].item(), Item::Point { index: 1, .. }));
+
+        // 1e308 wraps to -64 and -1e308 to 64, though the width between them overflows
+        let items = supercluster.clusters([1e308, -10.0, -1e308, 10.0], 16);
+
+        assert_eq!(items.len(), 1);
+        assert!(matches!(items[0].item(), Item::Point { index: 1, .. }));
     }
 
     #[test]

@@ -539,6 +539,39 @@ fn test_cartesian_coordinates() {
 }
 
 #[test]
+fn test_tile_cartesian_scales_both_axes_by_the_longer_one() {
+    // 110 wide and 70 high, so both axes scale by 110, and X 45 and Y 35 are both at 0.5, the
+    // middle of the tile. The two points near the middle form a cluster on zoom level 0
+    let range = DataRange::new(-10.0, -20.0, 100.0, 50.0);
+    let options = Options::builder()
+        .coordinate_system(CoordinateSystem::Cartesian { range })
+        .build()
+        .unwrap();
+    let points = vec![[-10.0, -20.0], [44.0, 35.0], [46.0, 35.0]];
+    let supercluster = Supercluster::load(options, points, |point| Some(*point)).unwrap();
+
+    let mut positions: Vec<(i32, i32)> = supercluster
+        .tile(0, 0, 0)
+        .items
+        .iter()
+        .map(|tile_item| (tile_item.x(), tile_item.y()))
+        .collect();
+
+    positions.sort_unstable();
+    assert_eq!(positions, [(0, 0), (256, 256)]);
+
+    // The center of the cluster is back in the units of the data
+    let centers: Vec<[f64; 2]> = supercluster
+        .clusters([-10.0, -20.0, 100.0, 50.0], 0)
+        .iter()
+        .filter_map(|bbox_item| bbox_item.center())
+        .collect();
+
+    assert_eq!(centers.len(), 1);
+    assert!((centers[0][0] - 45.0).abs() < 1e-9 && (centers[0][1] - 35.0).abs() < 1e-9);
+}
+
+#[test]
 fn test_tile_cartesian_axes_starting_apart() {
     // Each axis starts at its own minimum, so the corners of the range are the corners of the tile
     // of zoom level 0, though Y starts far from where X does

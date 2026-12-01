@@ -73,9 +73,10 @@ it in `required-features` in `Cargo.toml`.
 - A deserialized supercluster is checked to hold together, so queries cannot panic or loop on it,
   but not that its clusters are right. Check any new field of what a supercluster writes in
   `inconsistency`, and write the new format into `tests/common/supercluster-format.json`, which
-  `tests/test_format.rs` compares with. Raise `VERSION` in the `format` module of
-  `supercluster.rs`, and the `version` of the fixture with it, only for a change to a format that
-  a release already shipped. Until then, the format changes under the same version.
+  `tests/test_format.rs` compares with.
+- Raise `VERSION` in the `format` module of `supercluster.rs`, and the `version` of the fixture,
+  once per release when a field or the meaning of a value changed since the last release. Type
+  names are not part of the format.
 
 ## Concurrency
 
@@ -125,8 +126,9 @@ are the reference.
 - Validate input where it enters and return an error: the options in `OptionsBuilder::build`, which
   serde also runs, the points in `load`, a supercluster that serde reads, and the filters a query
   gets. Never panic on options or data a caller passes. Points with missing or non-finite
-  coordinates are left out. With the `tracing` feature, the summary of a load counts them, and one
-  `warn` event reports the points whose coordinates are not finite numbers.
+  coordinates, or coordinates that overflow the `Cartesian` range, are left out. With the `tracing`
+  feature, the summary of a load counts them, and one `warn` event reports the points whose
+  coordinates are not finite numbers, and another the points whose coordinates overflow the range.
 - Propagate errors with `?`. Don't log an error and return `None` or a default instead. A function
   that cannot fail on valid data returns the value, not a `Result`.
 - Indexing may panic only on a broken invariant of the crate itself, never on caller input.
