@@ -382,9 +382,9 @@ impl<P> Supercluster<P> {
     /// `with_filter`. It runs nothing now and caches nothing, so every query reads the current
     /// data. It suits a condition that changes with every request, such as a text search.
     ///
-    /// A query runs `filter` once for every point of every item of its tile, so a zoomed-out tile,
-    /// which covers the most points, costs the most. To run a filter once for many queries, use
-    /// `Filter::cache`.
+    /// A query runs `filter` on the points in or near its tile or bounding box, or on those of the
+    /// cluster `cluster_expansion_zoom` gets, so a query that covers the most points costs the
+    /// most. To run a filter once for many queries, use `Filter::cache`.
     ///
     /// # Examples
     ///
@@ -424,8 +424,8 @@ impl<P> Supercluster<P> {
     ///
     /// `filter` is one of these, and the queries give the same results for the same condition:
     ///
-    /// - A `Filter` that `filter` made, by value or by reference. A query runs its closure once
-    ///   for every point of every item it reads, so its cost grows with the points of the query.
+    /// - A `Filter` that `filter` made, by value or by reference. A query runs its closure on
+    ///   every point of every item it reads, so its cost grows with the points of the query.
     /// - A `CachedFilter` that `cache` made, behind a reference, an `Arc` or a `Box`. It
     ///   counts the points of a cluster that pass in constant time, so the cost grows with the
     ///   items of the query, not with the points in them.

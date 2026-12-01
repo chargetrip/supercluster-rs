@@ -480,10 +480,9 @@ impl Debug for CombinedFilter<'_> {
 /// `Supercluster::filter` makes.
 ///
 /// It runs nothing when it is made and caches nothing, so every query reads the current data. A
-/// query runs the closure only on the points it covers: those in or near its tile or bounding box,
-/// or those of the cluster `cluster_expansion_zoom` gets. A query that covers the most points
-/// costs the most. `cache` runs the closure once on every point instead, for many queries to
-/// reuse.
+/// query runs the closure on the points in or near its tile or bounding box, or on those of the
+/// cluster `cluster_expansion_zoom` gets, so a query that covers the most points costs the most.
+/// `cache` runs the closure once on every point instead, for many queries to reuse.
 ///
 /// It borrows the supercluster that made it, whose points `cache` reads, so it cannot outlive that
 /// supercluster, and it is `Send` only when the points are `Sync`. A query runs the closure on its
@@ -514,8 +513,8 @@ impl<P, F: Fn(&P) -> bool> Filter<'_, P, F> {
     /// only when the closure reads data that changes, outside the points or shared through them.
     ///
     /// The scan does not branch on what the closure returns, so it runs as fast as the closure
-    /// allows. It then sums the positions of the points that pass, so a query finds the center of
-    /// the points left in a cluster without reading them.
+    /// allows. It then sums the positions of the points that pass, so `tile` and `clusters` find
+    /// the center of the points left in a cluster without reading them.
     ///
     /// The closure is `Fn`, so a closure that keeps state, such as a count, holds it in a `Cell` or
     /// an atomic.
