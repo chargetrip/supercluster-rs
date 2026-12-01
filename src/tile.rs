@@ -423,6 +423,7 @@ impl<'s, P, S: AsFilter<'s, P>> FilteredView<'s, P, S> {
     ///
     /// The items reuse what the query found, for example in `TileItem::expansion_zoom`. A cluster
     /// that the tile also shows as a copy across the antimeridian is filtered once for each copy.
+    #[must_use]
     pub fn tile(&self, z: u8, x: u32, y: u32) -> Tile<'s, P> {
         let points = self.view.supercluster.points();
 

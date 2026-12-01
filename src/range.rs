@@ -8,8 +8,10 @@ use serde::{Deserialize, Serialize};
 /// The range of the incoming data for the `Cartesian` coordinate system.
 /// Applicable for non-geospatial data (i.e. microscopy, etc.).
 ///
-/// Both axes are scaled by the same factor, from the lowest minimum to the highest maximum, so the
-/// data keeps its proportions.
+/// Each axis starts at its minimum, and both axes are scaled by the same factor, the width or the
+/// height of the range, whichever is larger, so the data keeps its proportions and fills the tile
+/// of zoom level 0 along its longer axis. The minimum Y is at the top of a tile, as the first row
+/// of pixels is in an image.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Deserialize, Serialize))]
 #[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
@@ -53,16 +55,20 @@ impl DataRange {
         }
     }
 
-    /// Normalize the coordinate value to the range `[0, 1]`.
-    /// The formula is `(v - offset) / scale`.
-    pub(crate) fn normalize(&self, v: f64) -> f64 {
-        (v - self.offset()) / self.scale()
+    /// Normalize coordinates to the range `[0, 1]`, from the minimum of each axis.
+    /// The formula is `(v - min) / scale`.
+    pub(crate) fn normalize(&self, [x, y]: [f64; 2]) -> [f64; 2] {
+        let scale = self.scale();
+
+        [(x - self.min_x) / scale, (y - self.min_y) / scale]
     }
 
-    /// Denormalize the coordinate value from the range `[0, 1]` to the original range.
-    /// The formula is `v_scaled * scale + offset`.
-    pub(crate) fn denormalize(&self, v_scaled: f64) -> f64 {
-        v_scaled * self.scale() + self.offset()
+    /// Denormalize a position from the range `[0, 1]` to coordinates.
+    /// The formula is `v * scale + min`.
+    pub(crate) fn denormalize(&self, [x, y]: [f64; 2]) -> [f64; 2] {
+        let scale = self.scale();
+
+        [x * scale + self.min_x, y * scale + self.min_y]
     }
 
     /// Check whether the range can normalize coordinates: its bounds are finite, no maximum is below
@@ -80,15 +86,10 @@ impl DataRange {
             && scale.is_finite()
     }
 
-    /// Get the lowest minimum of the two axes, which normalizes to 0.
-    fn offset(&self) -> f64 {
-        f64::min(self.min_x, self.min_y)
-    }
-
-    /// Get the distance from the lowest minimum to the highest maximum of the two axes, which
-    /// normalizes to 1.
+    /// Get the width or the height of the range, whichever is larger, which normalizes to 1 on
+    /// both axes.
     fn scale(&self) -> f64 {
-        f64::max(self.max_x, self.max_y) - self.offset()
+        f64::max(self.max_x - self.min_x, self.max_y - self.min_y)
     }
 }
 
@@ -115,15 +116,26 @@ mod tests {
 
     #[test]
     fn test_data_range() {
+        // 110 wide and 70 high, so both axes scale by 110
         let data_range = DataRange::new(-10.0, -20.0, 100.0, 50.0);
 
-        assert_eq!(data_range.normalize(-20.0), 0.0);
-        assert_eq!(data_range.normalize(40.0), 0.5);
-        assert_eq!(data_range.normalize(100.0), 1.0);
+        assert_eq!(data_range.normalize([-10.0, -20.0]), [0.0, 0.0]);
+        assert_eq!(data_range.normalize([45.0, 35.0]), [0.5, 0.5]);
+        assert_eq!(data_range.normalize([100.0, 90.0]), [1.0, 1.0]);
 
-        assert_eq!(data_range.denormalize(0.0), -20.0);
-        assert_eq!(data_range.denormalize(0.5), 40.0);
-        assert_eq!(data_range.denormalize(1.0), 100.0);
+        assert_eq!(data_range.denormalize([0.0, 0.0]), [-10.0, -20.0]);
+        assert_eq!(data_range.denormalize([0.5, 0.5]), [45.0, 35.0]);
+        assert_eq!(data_range.denormalize([1.0, 1.0]), [100.0, 90.0]);
+    }
+
+    #[test]
+    fn test_data_range_with_axes_far_apart() {
+        // Each axis starts at its own minimum, so data far from the origin on one axis still fills
+        // the range along its longer axis
+        let data_range = DataRange::new(0.0, 500.0, 100.0, 600.0);
+
+        assert_eq!(data_range.normalize([0.0, 500.0]), [0.0, 0.0]);
+        assert_eq!(data_range.normalize([100.0, 600.0]), [1.0, 1.0]);
     }
 
     #[test]

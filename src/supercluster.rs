@@ -238,7 +238,7 @@ impl CoordinateSystem {
     /// Convert coordinates to the [0..1] range the KD-trees use.
     pub(crate) fn normalize(&self, [x, y]: [f64; 2]) -> [f64; 2] {
         match self {
-            CoordinateSystem::Cartesian { range } => [range.normalize(x), range.normalize(y)],
+            CoordinateSystem::Cartesian { range } => range.normalize([x, y]),
             CoordinateSystem::LngLat => [
                 convert_longitude_to_spherical_mercator(x),
                 convert_latitude_to_spherical_mercator(y),
@@ -249,7 +249,7 @@ impl CoordinateSystem {
     /// Convert a position from the [0..1] range the KD-trees use to coordinates.
     pub(crate) fn denormalize(&self, [x, y]: [f64; 2]) -> [f64; 2] {
         match self {
-            CoordinateSystem::Cartesian { range } => [range.denormalize(x), range.denormalize(y)],
+            CoordinateSystem::Cartesian { range } => range.denormalize([x, y]),
             CoordinateSystem::LngLat => [
                 convert_spherical_mercator_to_longitude(x),
                 convert_spherical_mercator_to_latitude(y),
@@ -446,7 +446,7 @@ mod format {
 
     /// The version of the format. Raise it with every change to what a supercluster writes, except
     /// type names.
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2;
 
     /// The version of the format, which writes `VERSION` and reads only `VERSION`.
     struct Version;
@@ -1672,17 +1672,12 @@ impl<'a, P> View<'a, P> {
             |handle: u32, position: [f64; 2]| items.push(supercluster.item(handle, position));
 
         match &supercluster.options.coordinate_system {
-            CoordinateSystem::Cartesian { range } => supercluster.tree_range(
-                index,
-                [
-                    range.normalize(bbox[0]),
-                    range.normalize(bbox[1]),
-                    range.normalize(bbox[2]),
-                    range.normalize(bbox[3]),
-                ],
-                0.0,
-                add,
-            ),
+            CoordinateSystem::Cartesian { range } => {
+                let [min_x, min_y] = range.normalize([bbox[0], bbox[1]]);
+                let [max_x, max_y] = range.normalize([bbox[2], bbox[3]]);
+
+                supercluster.tree_range(index, [min_x, min_y, max_x, max_y], 0.0, add)
+            }
             CoordinateSystem::LngLat => {
                 let mut min_lng = ((((bbox[0] + 180.0) % 360.0) + 360.0) % 360.0) - 180.0;
                 let min_lat = bbox[1].clamp(-90.0, 90.0);
@@ -2332,7 +2327,7 @@ mod tests {
         let json = serde_json::to_string(&load_spread_points(10)).unwrap();
 
         // A reader of another version finds it before the fields it cannot read
-        assert!(json.starts_with(r#"{"version":1,"#));
+        assert!(json.starts_with(r#"{"version":2,"#));
     }
 
     #[test]

@@ -8,7 +8,7 @@ use common::{
 use std::fs;
 
 use geojson::{feature::Id, Feature, FeatureCollection, Geometry, JsonObject, JsonValue};
-use supercluster::{ClusterId, CoordinateSystem, Error, Item, Options, Supercluster};
+use supercluster::{ClusterId, CoordinateSystem, DataRange, Error, Item, Options, Supercluster};
 
 /// Create the options most tests use: a radius of 40, an extent of 512 and a maximum zoom of 16.
 fn create_options() -> Options {
@@ -533,4 +533,32 @@ fn test_cartesian_coordinates() {
             Item::Point { .. } => assert_eq!(point_count, None),
         }
     }
+}
+
+#[test]
+fn test_tile_cartesian_axes_starting_apart() {
+    // Each axis starts at its own minimum, so the corners of the range are the corners of the tile
+    // of zoom level 0, though Y starts far from where X does
+    let range = DataRange::new(0.0, 500.0, 100.0, 600.0);
+    let options = Options::builder()
+        .coordinate_system(CoordinateSystem::Cartesian { range })
+        .build()
+        .unwrap();
+    let points = vec![[0.0, 500.0], [100.0, 600.0]];
+    let supercluster = Supercluster::load(options, points, |point| Some(*point)).unwrap();
+
+    let mut positions: Vec<(i32, i32)> = supercluster
+        .tile(0, 0, 0)
+        .items
+        .iter()
+        .map(|tile_item| (tile_item.x(), tile_item.y()))
+        .collect();
+
+    positions.sort_unstable();
+    assert_eq!(positions, [(0, 0), (512, 512)]);
+
+    // A bounding box in the units of the data finds the point in it only
+    let items = supercluster.clusters([0.0, 500.0, 50.0, 550.0], 16);
+
+    assert!(matches!(items[..], [Item::Point { index: 0, .. }]));
 }

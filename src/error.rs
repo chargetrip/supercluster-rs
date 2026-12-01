@@ -8,7 +8,7 @@ use crate::{MAX_POINTS, MAX_ZOOM_LIMIT};
 
 /// Supercluster error.
 /// Represents the different errors that can occur in the supercluster crate.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Error {
     /// Cluster not found with the specified ID.

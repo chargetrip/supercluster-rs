@@ -349,7 +349,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ### Cluster data that is not on a map
 
-For data in its own units, such as the pixels of an image, use the `Cartesian` coordinate system with a `DataRange` that holds the bounds of the data. The data keeps its proportions, and unlike a map, its tiles do not wrap around at the edges.
+For data in its own units, such as the pixels of an image, use the `Cartesian` coordinate system with a `DataRange` that holds the bounds of the data. The data keeps its proportions, and unlike a map, its tiles do not wrap around at the edges. The minimum Y is at the top, as in an image.
 
 ```rust
 use supercluster::{CoordinateSystem, DataRange, Options, Supercluster};
@@ -418,7 +418,7 @@ The `geojson` feature takes `geojson` 1.0 instead of 0.24. If your code uses `ge
 
 ### Options
 
-`SuperclusterOptions` is now `Options`, and `SuperclusterError` is now `Error`. Build the options with `Options::builder()`, or take the defaults. `build()` returns a `Result` and rejects values it cannot use, and so does deserializing them. Options that serde reads can leave out fields, which take their defaults, and a field it does not know is an error. The fields are private, so read them with the methods of the same names, such as `options.max_zoom()`. `min_points` is a `u32` instead of a `u8`, and `extent` a `u32` instead of an `f64`, so write `512` instead of `512.0` in options that serde reads.
+`SuperclusterOptions` is now `Options`, and `SuperclusterError` is now `Error`, which is not `Eq`. Build the options with `Options::builder()`, or take the defaults. `build()` returns a `Result` and rejects values it cannot use, and so does deserializing them. Options that serde reads can leave out fields, which take their defaults, and a field it does not know is an error. The fields are private, so read them with the methods of the same names, such as `options.max_zoom()`. `min_points` is a `u32` instead of a `u8`, and `extent` a `u32` instead of an `f64`, so write `512` instead of `512.0` in options that serde reads.
 
 ```rust,ignore
 // Version 3
@@ -434,6 +434,8 @@ let options = Options::default();
 `CoordinateSystem::LatLng` is now `LngLat`. The order of the coordinates stays `[lng, lat]`. Options saved with serde need `"LngLat"` too, because `"LatLng"` no longer reads.
 
 A `DataRange` for the `Cartesian` coordinate system has no `offset` and `scale` fields, and no public `normalize` and `denormalize` anymore. A `match` on `CoordinateSystem` needs a `_` arm.
+
+Each axis of a `DataRange` now starts at its own minimum instead of the lower of the two, so the clusters and their positions change for a range whose `min_x` and `min_y` differ.
 
 ```rust,ignore
 // Version 3
