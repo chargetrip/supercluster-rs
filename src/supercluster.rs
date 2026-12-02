@@ -1378,7 +1378,7 @@ impl<P> Supercluster<P> {
         index: usize,
         area: Area,
         placement: Placement,
-        visit: &mut impl FnMut(u32, [f64; 2], Area),
+        mut visit: impl FnMut(u32, [f64; 2], Area),
     ) {
         // A moved cluster is at most its spread from where the KD-tree has it
         let reach = match placement {
@@ -1394,11 +1394,12 @@ impl<P> Supercluster<P> {
             max_y,
         } = area.bounds;
 
+        // Moving `visit` in saves a reference per item, which makes filtered tiles faster
         self.tree_range(
             index,
             [min_x, min_y, max_x, max_y],
             reach,
-            |handle, position| visit(handle, position, area),
+            move |handle, position| visit(handle, position, area),
         );
     }
 

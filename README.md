@@ -171,13 +171,13 @@ Each time is one filtered tile on 10,000,000 points: `with_filter(filter).tile(z
 
 | Zoom | Points under the tile | `Filter` | `CombinedFilter` | `CombinedFilter` with `cache()` in advance |
 | ---: | ---: | ---: | ---: | ---: |
-| 0 | 10,000,000 | 44.7 ms | 3.11 ms (14x) | 2.07 µs (21,589x) |
-| 4 | 341,224 | 1.40 ms | 77.6 µs (18x) | 3.17 µs (442x) |
-| 8 | 183,438 | 659 µs | 33.6 µs (20x) | 1.43 µs (460x) |
-| 12 | 39,806 | 176 µs | 23.1 µs (7.6x) | 8.76 µs (20x) |
-| 14 | 3,259 | 13.6 µs | 14.2 µs (1.0x) | 8.27 µs (1.6x) |
-| 16 | 184 | 2.21 µs | 4.04 µs (0.5x) | 2.06 µs (1.1x) |
-| 18 | 10 | 269 ns | 662 ns (0.4x) | 283 ns (1.0x) |
+| 0 | 10,000,000 | 44.7 ms | 3.09 ms (14x) | 2.17 µs (20,602x) |
+| 4 | 341,224 | 1.41 ms | 81.4 µs (17x) | 3.31 µs (427x) |
+| 8 | 183,438 | 676 µs | 34.9 µs (19x) | 1.52 µs (444x) |
+| 12 | 39,806 | 195 µs | 23.8 µs (8.2x) | 9.54 µs (20x) |
+| 14 | 3,259 | 13.9 µs | 14.3 µs (1.0x) | 8.81 µs (1.6x) |
+| 16 | 184 | 2.43 µs | 3.76 µs (0.6x) | 2.13 µs (1.1x) |
+| 18 | 10 | 274 ns | 650 ns (0.4x) | 291 ns (0.9x) |
 
 Your results depend on your points, filters and machine, so measure your own case.
 
