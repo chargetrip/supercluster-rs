@@ -129,6 +129,9 @@ are the reference.
   coordinates, or coordinates that overflow the `Cartesian` range, are left out. With the `tracing`
   feature, the summary of a load counts them, and one `warn` event reports the points whose
   coordinates are not finite numbers, and another the points whose coordinates overflow the range.
+- Every struct that serde reads rejects a field it does not know, with
+  `#[serde(deny_unknown_fields)]`, so a misspelled or stray field is an error instead of being
+  dropped.
 - Propagate errors with `?`. Don't log an error and return `None` or a default instead. A function
   that cannot fail on valid data returns the value, not a `Result`.
 - Indexing may panic only on a broken invariant of the crate itself, never on caller input.

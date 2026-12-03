@@ -89,6 +89,7 @@ struct Entry {
 /// `c` has the ID `c` plus the number of points, so an ID is never the position of a point.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "serde", derive(Deserialize, Serialize))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 struct Clusters {
     /// The center of every cluster, normalized to the [0..1] range the KD-trees use.
     positions: Vec<[f64; 2]>,
@@ -502,6 +503,7 @@ mod format {
 
     /// What reading gets back, before it is checked.
     #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
     struct Read<P> {
         /// The version of the format, which reading checks when it gets to it, before the fields
         /// after it.
@@ -618,7 +620,14 @@ mod format {
             let is_cluster = |handle| matches!(self.handle(handle), Handle::Cluster(_));
             let trees = self.trees.iter().map(|tree| (tree, true));
 
-            for (tree, of_clusters) in trees.chain([(&self.point_tree, false)]) {
+            // The tree of the points lists each point once, or a point gets two positions, and the
+            // trees of the clusters list each cluster once. `listed_by` keeps the last tree to list
+            // each handle, of 32 at most.
+            let mut listed_by = vec![0_u8; points + count];
+
+            for (number, (tree, of_clusters)) in
+                (1..=u8::MAX).zip(trees.chain([(&self.point_tree, false)]))
+            {
                 if tree.ids.len() != tree.coords.len()
                     || !tree
                         .ids
@@ -627,20 +636,28 @@ mod format {
                 {
                     return Some("a KD-tree is not valid or refers to an item that does not exist");
                 }
-            }
 
-            // The positions of the points come from the tree of the points, so a point it lists
-            // twice would be in two places, and the point it leaves out nowhere
-            let mut listed = vec![false; clustered];
+                for &handle in &tree.ids {
+                    let listed = &mut listed_by[handle as usize];
 
-            for &handle in &self.point_tree.ids {
-                if let Handle::Point(point) = self.handle(handle) {
-                    if listed[point] {
-                        return Some("the KD-tree of the points does not hold every point once");
+                    if *listed == number {
+                        return Some("a KD-tree lists an item more than once");
                     }
 
-                    listed[point] = true;
+                    *listed = number;
                 }
+            }
+
+            // A query below the minimum zoom level gets the clusters of the minimum one
+            let min_zoom = usize::from(self.options.min_zoom);
+
+            if self
+                .trees
+                .iter()
+                .take(min_zoom)
+                .any(|tree| !tree.ids.is_empty())
+            {
+                return Some("a KD-tree below the minimum zoom level holds clusters");
             }
 
             // The number of clusters is the length of their point counts, and every cluster has
@@ -2530,12 +2547,32 @@ mod tests {
 
     #[test]
     #[cfg(feature = "serde")]
+    fn test_deserialize_rejects_unknown_fields() {
+        for path in ["", "/clusters", "/trees/0", "/point_tree"] {
+            let error = read_changed(|json| {
+                json.pointer_mut(path)
+                    .unwrap()
+                    .as_object_mut()
+                    .unwrap()
+                    .insert("unknown".into(), 0.into());
+            })
+            .unwrap_err();
+
+            assert!(
+                error.to_string().starts_with("unknown field `unknown`"),
+                "{path}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "serde")]
     fn test_deserialize_rejects_data_that_does_not_hold_together() {
         type Change = fn(&mut serde_json::Value);
 
         // Tree 0 holds the clusters of zoom level 0, which hold all 300 points, so handle 300 is a
         // cluster
-        let changes: [(Change, &str); 16] = [
+        let changes: [(Change, &str); 18] = [
             (
                 |json| json["indexes"].as_array_mut().unwrap().truncate(10),
                 "the indexes do not match the points",
@@ -2590,7 +2627,21 @@ mod tests {
             ),
             (
                 |json| json["point_tree"]["ids"][1] = json["point_tree"]["ids"][0].clone(),
-                "the KD-tree of the points does not hold every point once",
+                "a KD-tree lists an item more than once",
+            ),
+            (
+                |json| {
+                    let tree = &mut json["trees"][0];
+                    let (handle, position) = (tree["ids"][0].clone(), tree["coords"][0].clone());
+
+                    tree["ids"].as_array_mut().unwrap().push(handle);
+                    tree["coords"].as_array_mut().unwrap().push(position);
+                },
+                "a KD-tree lists an item more than once",
+            ),
+            (
+                |json| json["options"]["min_zoom"] = 1.into(),
+                "a KD-tree below the minimum zoom level holds clusters",
             ),
             (
                 |json| json["trees"][0]["coords"][0] = serde_json::json!([0.25, 0.25]),

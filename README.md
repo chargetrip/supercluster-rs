@@ -63,7 +63,7 @@ cargo add supercluster@4.0.0-alpha.10 --features geojson
 | Feature | What it adds |
 | --- | --- |
 | `geojson` | Load [GeoJSON features](https://docs.rs/geojson) with `load_features`, and turn tiles, clusters and points back into GeoJSON. |
-| `serde` | Save and read back the options and a loaded supercluster. Reading checks the data, so queries cannot panic on it. With `serde_json`, enable its `float_roundtrip` feature. |
+| `serde` | Save and read back the options and a loaded supercluster. Reading checks the data, so queries cannot panic or loop on it, but not that its clusters are right. With `serde_json`, enable its `float_roundtrip` feature. |
 | `tracing` | Events of each load through the [`tracing` crate](https://docs.rs/tracing), or as `log` records: a summary at the `debug` level, events for each zoom level and KD-tree at the `trace` level, and warnings for coordinates that are not finite numbers or overflow the range. Queries report nothing. |
 
 ## Cluster your points

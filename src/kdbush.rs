@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 /// tree was built with.
 #[derive(Clone, Debug, Default)]
 #[cfg_attr(feature = "serde", derive(Deserialize, Serialize))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub struct KDBush {
     /// The ID of every point, in the order of the tree.
     pub ids: Vec<u32>,
