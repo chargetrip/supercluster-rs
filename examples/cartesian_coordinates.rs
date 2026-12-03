@@ -1,61 +1,31 @@
-use geojson::{Feature, FeatureCollection, Geometry, Value};
-use serde_json::json;
-use supercluster::{CoordinateSystem, DataRange, Supercluster, SuperclusterError};
+use supercluster::{CoordinateSystem, DataRange, Item, Options, Supercluster};
 
-fn main() -> Result<(), SuperclusterError> {
-    // Create a few points as GeoJSON features
-    let features = vec![
-        Feature {
-            geometry: Some(Geometry::new(Value::Point(vec![0.0, 0.0]))),
-            properties: Some(json!({"name": "Point 1"}).as_object().unwrap().clone()),
-            ..Default::default()
-        },
-        Feature {
-            geometry: Some(Geometry::new(Value::Point(vec![1.0, 1.0]))),
-            properties: Some(json!({"name": "Point 2"}).as_object().unwrap().clone()),
-            ..Default::default()
-        },
-        Feature {
-            geometry: Some(Geometry::new(Value::Point(vec![2.0, 2.0]))),
-            properties: Some(json!({"name": "Point 3"}).as_object().unwrap().clone()),
-            ..Default::default()
-        },
-    ];
-
-    // Create a FeatureCollection
-    let feature_collection = FeatureCollection {
-        features,
-        bbox: None,
-        foreign_members: None,
-    };
-
+fn main() -> Result<(), supercluster::Error> {
     // Set the configuration settings for Cartesian coordinates
-    let options = Supercluster::builder()
-        .radius(40.0)
-        .extent(512.0)
-        .min_points(2)
-        .max_zoom(16)
+    let options = Options::builder()
         .coordinate_system(CoordinateSystem::Cartesian {
-            range: DataRange {
-                min_x: 0.0,
-                max_x: 2.0,
-                min_y: 0.0,
-                max_y: 2.0,
-                ..Default::default()
-            },
+            range: DataRange::new(0.0, 0.0, 2.0, 2.0),
         })
-        .build();
+        .build()?;
 
-    // Create a new instance with the specified configuration settings
-    let mut cluster = Supercluster::new(options);
+    // Load a few points, which are their own coordinates
+    let supercluster = Supercluster::load(
+        options,
+        vec![[0.0, 0.0], [0.01, 0.01], [2.0, 2.0]],
+        |point| Some(*point),
+    )?;
 
-    // Load the FeatureCollection into the Supercluster instance
-    let index = cluster.load(feature_collection.features)?;
+    // Get a tile
+    for tile_item in supercluster.tile(0, 0, 0) {
+        match tile_item.item() {
+            Item::Cluster(cluster) => {
+                let [x, y] = cluster.center();
 
-    // Get a tile from the Supercluster instance
-    let tile = index.get_tile(0, 0.0, 0.0)?;
-
-    println!("Tile: {:?}", tile);
+                println!("Cluster of {} points at {x}, {y}", cluster.total_count());
+            }
+            Item::Point { point, .. } => println!("Point at {point:?}"),
+        }
+    }
 
     Ok(())
 }

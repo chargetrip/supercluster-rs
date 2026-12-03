@@ -13,6 +13,7 @@ env:
   CI: true
   CARGO_INCREMENTAL: 0
   CARGO_PROFILE_TEST_DEBUG: 0
+  RUSTUP_TOOLCHAIN: stable
 
 jobs:
   release:
@@ -27,8 +28,7 @@ jobs:
       - name: Use Rust
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
-          toolchain: 1.87.0
-          components: clippy, rustfmt
+          toolchain: stable
       - name: Run release-plz
         uses: release-plz/action@v0.5.90
         with:
@@ -53,10 +53,9 @@ jobs:
       - name: Use Rust
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
-          toolchain: 1.87.0
-          components: clippy, rustfmt
+          toolchain: stable
       - name: Run release-plz
-        uses: release-plz/action@v0.5
+        uses: release-plz/action@v0.5.90
         with:
           command: release-pr
         env:
